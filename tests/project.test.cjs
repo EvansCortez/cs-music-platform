@@ -268,3 +268,53 @@ test("MIDI stem export creates valid single-track Format-1 files for every track
   }
   assert.throws(() => P.midi(p, { trackId: "missing" }), /not found/);
 });
+
+test("WAV encoder writes valid RIFF/WAVE PCM with tempo and key INFO metadata", () => {
+  const left = new Float32Array([0, 0.5, -0.5, 1, -1]);
+  const right = new Float32Array([0, 0.25, -0.25, 0.5, -0.5]);
+  const bytes = P.encodeWav([left, right], 44100, {
+    title: "Lo-Fi Chill",
+    bpm: 84,
+    key: "F Minor",
+    style: "ambient",
+  });
+  assert.equal(Buffer.from(bytes.slice(0, 4)).toString(), "RIFF");
+  assert.equal(Buffer.from(bytes.slice(8, 12)).toString(), "WAVE");
+  assert.equal(Buffer.from(bytes.slice(12, 16)).toString(), "fmt ");
+  assert.equal(Buffer.from(bytes.slice(36, 40)).toString(), "data");
+  const text = Buffer.from(bytes).toString("latin1");
+  assert.match(text, /LIST/);
+  assert.match(text, /INFO/);
+  assert.match(text, /BPM=84; KEY=F Minor; STYLE=ambient/);
+  assert.match(text, /Lo-Fi Chill/);
+});
+
+test("computePeaks, trimRegion, and audioRegions validation enforce bounds", () => {
+  const peaks = P.computePeaks(new Float32Array([0, 0.5, -0.9, 0.2]), 2);
+  assert.deepEqual(peaks, [0.5, 0.9]);
+  const r = {
+    id: P.id(),
+    name: "Take 1",
+    startTick: 0,
+    durationSec: 2,
+    trimStartSec: 0,
+    trimEndSec: 2,
+    volume: 0.85,
+    muted: false,
+    peaks,
+  };
+  const trimmed = P.trimRegion(r, 0.4, 1.5);
+  assert.equal(trimmed.trimStartSec, 0.4);
+  assert.equal(trimmed.trimEndSec, 1.5);
+  const clamped = P.trimRegion(r, 1.98, 1.0);
+  assert.ok(clamped.trimEndSec > clamped.trimStartSec);
+  const p = P.create();
+  p.audioRegions.push(trimmed);
+  assert.doesNotThrow(() => P.validate(p));
+  const meta = P.sessionMeta(p);
+  assert.equal(meta.audioRegionCount, 1);
+  assert.equal(meta.key, "C Major");
+  assert.equal(meta.bpm, 120);
+  p.audioRegions[0].trimEndSec = 0.1;
+  assert.throws(() => P.validate(p));
+});

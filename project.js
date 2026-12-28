@@ -72,6 +72,7 @@
         lengthTicks: BAR,
         notes: [],
       })),
+      audioRegions: [],
     };
   }
   const integer = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
@@ -197,6 +198,33 @@
       )
         fail();
     });
+    if (p.audioRegions !== undefined) {
+      if (!Array.isArray(p.audioRegions) || p.audioRegions.length > 32) fail();
+      p.audioRegions.forEach((r) => {
+        unique(r.id);
+        if (
+          typeof r.name !== "string" ||
+          !r.name.length ||
+          r.name.length > 64 ||
+          !integer(r.startTick, 0, p.lengthTicks - 1) ||
+          !Number.isFinite(r.durationSec) ||
+          r.durationSec <= 0 ||
+          !Number.isFinite(r.trimStartSec) ||
+          r.trimStartSec < 0 ||
+          !Number.isFinite(r.trimEndSec) ||
+          r.trimEndSec <= r.trimStartSec ||
+          r.trimEndSec > r.durationSec + 1e-6 ||
+          !Number.isFinite(r.volume) ||
+          r.volume < 0 ||
+          r.volume > 1 ||
+          typeof r.muted !== "boolean" ||
+          !Array.isArray(r.peaks) ||
+          r.peaks.length > 512 ||
+          r.peaks.some((v) => !Number.isFinite(v) || v < 0 || v > 1)
+        )
+          fail();
+      });
+    }
     return p;
   }
   function migrate(old) {
@@ -633,6 +661,12 @@
       return [...text("MTrk"), ...u32(bytes.length), ...bytes];
     }
     const tempo = Math.round(60000000 / p.bpm);
+    const keySfMap = {
+      major: { C: 0, G: 1, D: 2, A: 3, E: 4, B: 5, "F#": 6, "C#": 7, F: -1, "A#": -2, "D#": -3, "G#": -4 },
+      minor: { A: 0, E: 1, B: 2, "F#": 3, "C#": 4, "G#": 5, "D#": 6, "A#": 7, D: -1, G: -2, C: -3, F: -4 },
+    };
+    const sf = (keySfMap[p.key.scale]?.[p.key.tonic] ?? 0) & 255;
+    const mi = p.key.scale === "minor" ? 1 : 0;
     const chunks = [
       chunk([
         {
@@ -648,6 +682,7 @@
           ],
         },
         { tick: 0, order: 0, bytes: [255, 88, 4, 4, 2, 24, 8] },
+        { tick: 0, order: 0, bytes: [255, 89, 2, sf, mi] },
       ]),
     ];
     selectedTracks.forEach(({ track: t, index: i }) => {
@@ -785,6 +820,124 @@
       pitch: n.pitch + pitch,
     }));
   }
+  function computePeaks(samples, bins = 96) {
+    if (!samples || !samples.length || bins <= 0) return [];
+    const count = Math.min(bins, samples.length);
+    const step = samples.length / count;
+    const peaks = [];
+    for (let i = 0; i < count; i++) {
+      const start = Math.floor(i * step);
+      const end = Math.max(start + 1, Math.floor((i + 1) * step));
+      let peak = 0;
+      for (let j = start; j < end && j < samples.length; j++) {
+        const v = Math.abs(samples[j]);
+        if (v > peak) peak = v;
+      }
+      peaks.push(Math.min(1, Number(peak.toFixed(4))));
+    }
+    return peaks;
+  }
+  function trimRegion(region, trimStartSec, trimEndSec) {
+    const minLen = Math.min(0.05, region.durationSec);
+    const start = Math.max(
+      0,
+      Math.min(region.durationSec - minLen, Number(trimStartSec) || 0),
+    );
+    const end = Math.max(
+      start + minLen,
+      Math.min(region.durationSec, Number(trimEndSec) || region.durationSec),
+    );
+    return {
+      ...region,
+      trimStartSec: Number(start.toFixed(3)),
+      trimEndSec: Number(end.toFixed(3)),
+    };
+  }
+  function sessionMeta(p) {
+    const durationSec = (p.lengthTicks / PPQ) * (60 / p.bpm);
+    const scale = p.key.scale === "minor" ? "Minor" : "Major";
+    return {
+      name: p.name,
+      bpm: p.bpm,
+      key: `${p.key.tonic} ${scale}`,
+      timeSignature: `${p.timeSignature[0]}/${p.timeSignature[1]}`,
+      style: p.style,
+      durationSec: Number(durationSec.toFixed(2)),
+      trackCount: p.tracks.length,
+      clipCount: p.clips.length,
+      audioRegionCount: (p.audioRegions || []).length,
+    };
+  }
+  function encodeWav(channels, sampleRate = 44100, meta = {}) {
+    const numChannels = channels.length;
+    if (!numChannels) throw new Error("No audio channels to encode.");
+    const length = channels[0].length;
+    const bytesPerSample = 2;
+    const dataSize = length * numChannels * bytesPerSample;
+    const enc = new TextEncoder();
+    const infoFields = [
+      ["INAM", meta.title || "Untitled Session"],
+      [
+        "ICMT",
+        `BPM=${meta.bpm || 120}; KEY=${meta.key || "C Major"}; STYLE=${meta.style || "balanced"}`,
+      ],
+      ["ISFT", "CS Music Platform"],
+    ];
+    const infoParts = [];
+    for (const [tag, value] of infoFields) {
+      const strBytes = enc.encode(`${value}\0`);
+      const pad = strBytes.length % 2;
+      const chunk = new Uint8Array(8 + strBytes.length + pad);
+      chunk.set(enc.encode(tag), 0);
+      new DataView(chunk.buffer).setUint32(4, strBytes.length, true);
+      chunk.set(strBytes, 8);
+      infoParts.push(chunk);
+    }
+    const infoPayloadSize =
+      4 + infoParts.reduce((sum, part) => sum + part.length, 0);
+    const listChunkSize = 8 + infoPayloadSize;
+    const totalSize = 44 + dataSize + listChunkSize;
+    const buffer = new ArrayBuffer(totalSize);
+    const view = new DataView(buffer);
+    const out = new Uint8Array(buffer);
+    const writeStr = (offset, str) => {
+      out.set(enc.encode(str), offset);
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, totalSize - 8, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
+    view.setUint16(32, numChannels * bytesPerSample, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataSize, true);
+    let offset = 44;
+    for (let i = 0; i < length; i++) {
+      for (let c = 0; c < numChannels; c++) {
+        const sample = Math.max(-1, Math.min(1, channels[c][i] || 0));
+        view.setInt16(
+          offset,
+          sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff),
+          true,
+        );
+        offset += 2;
+      }
+    }
+    writeStr(offset, "LIST");
+    view.setUint32(offset + 4, infoPayloadSize, true);
+    writeStr(offset + 8, "INFO");
+    offset += 12;
+    for (const part of infoParts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  }
   const api = {
     PPQ,
     BAR,
@@ -801,6 +954,10 @@
     accept,
     midi,
     midiStems,
+    computePeaks,
+    trimRegion,
+    sessionMeta,
+    encodeWav,
     noteGesture,
     clipGesture,
     moveNotes,

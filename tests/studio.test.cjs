@@ -517,3 +517,75 @@ test("Web MIDI output routes scheduled notes and sends All Notes Off on stop", a
   // All Notes Off (CC 123) sent on stop
   assert.ok(sent.some((m) => (m.bytes[0] & 0xf0) === 0xb0 && m.bytes[1] === 123));
 });
+
+test("audio region creation, waveform rendering, trimming, and undo work end-to-end", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.context.fakeBuffer = {
+    duration: 2,
+    sampleRate: 44100,
+    length: 88200,
+    numberOfChannels: 1,
+    getChannelData() {
+      const data = new Float32Array(88200);
+      for (let i = 0; i < data.length; i++) data[i] = Math.sin(i / 40) * 0.6;
+      return data;
+    },
+  };
+  app.run('addAudioRegionFromBuffer("Vocal Take", fakeBuffer, 0)');
+  assert.equal(app.run("project().audioRegions.length"), 1);
+  assert.equal(app.run("project().audioRegions[0].peaks.length"), 96);
+  assert.equal(app.elements.get("audio-regions").children.length, 1);
+  // Trim the region and verify undo restores original trim bounds
+  app.run(
+    "edit((p) => { p.audioRegions[0] = P.trimRegion(p.audioRegions[0], 0.5, 1.5); })",
+  );
+  assert.equal(app.run("project().audioRegions[0].trimStartSec"), 0.5);
+  assert.equal(app.run("project().audioRegions[0].trimEndSec"), 1.5);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("project().audioRegions[0].trimStartSec"), 0);
+  assert.equal(app.run("project().audioRegions[0].trimEndSec"), 2);
+});
+
+test("session metadata badge updates with tempo and key and offline WAV embeds metadata", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("bpm").value = 96;
+  app.elements.get("bpm").onchange();
+  app.elements.get("tonic").value = "D";
+  app.elements.get("tonic").onchange();
+  app.elements.get("scale").value = "minor";
+  app.elements.get("scale").onchange();
+  assert.match(
+    app.elements.get("session-meta").textContent,
+    /96 BPM · D Minor · 4\/4/,
+  );
+  app.context.OfflineAudioContext = class {
+    constructor(channels, length, sampleRate) {
+      this.channels = channels;
+      this.length = length;
+      this.sampleRate = sampleRate;
+      this.destination = {};
+    }
+    createGain() {
+      return {
+        gain: { value: 0, setValueAtTime() {}, linearRampToValueAtTime() {} },
+        connect() {},
+      };
+    }
+    createStereoPanner() {
+      return { pan: {}, connect() {} };
+    }
+    createOscillator() {
+      return { frequency: {}, connect() {}, start() {}, stop() {} };
+    }
+    async startRendering() {
+      const ch = new Float32Array(16);
+      return { getChannelData: () => ch };
+    }
+  };
+  const wav = await app.run("renderOfflineWav()");
+  const text = Buffer.from(wav).toString("latin1");
+  assert.equal(Buffer.from(wav.slice(0, 4)).toString(), "RIFF");
+  assert.match(text, /BPM=96; KEY=D Minor/);
+});

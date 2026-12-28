@@ -107,6 +107,15 @@ small {
 #project-name {
   width: 180px;
 }
+.session-meta {
+  font-size: 11px;
+  color: #aeb4b9;
+  padding: 4px 8px;
+  border: 1px solid #383a3d;
+  border-radius: 4px;
+  background: #1a1c1e;
+  white-space: nowrap;
+}
 .file-button {
   border: 1px solid #494b4e;
   border-radius: 4px;
@@ -297,6 +306,60 @@ main {
   width: 1px;
   background: #ffce6b;
   pointer-events: none;
+}
+.recording {
+  margin-top: 16px;
+  border-top: 1px solid #414244;
+}
+#record-mic.recording-active {
+  background: #b93842;
+  border-color: #e0616b;
+  color: #fff;
+}
+.audio-regions {
+  display: grid;
+  gap: 8px;
+}
+.audio-empty {
+  font-size: 12px;
+  color: #8f98a0;
+  padding: 10px 12px;
+  border: 1px dashed #3a3d40;
+  border-radius: 4px;
+  background: #1b1d1f;
+}
+.audio-region {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #414244;
+  border-radius: 4px;
+  background: #202224;
+}
+.audio-region-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.audio-region-top input[type="text"] {
+  width: 150px;
+  font-weight: 600;
+}
+.audio-region-top input[type="number"] {
+  width: 72px;
+}
+.waveform-wrap {
+  height: 44px;
+  border: 1px solid #35383b;
+  border-radius: 3px;
+  background: #16181a;
+  overflow: hidden;
+}
+.waveform-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 .editor {
   border-top: 1px solid #414244;

@@ -29,6 +29,11 @@ const selectedNotes = new Set();
 const noteElements = new Map();
 let midiAccess = null,
   midiOutputId = "";
+const audioBuffers = new Map();
+let mediaRecorder = null,
+  mediaStream = null,
+  recordedChunks = [],
+  recording = false;
 function selectionIds() {
   const valid = new Set(clip()?.notes.map((n) => n.id) || []);
   const ids = new Set([...selectedNotes].filter((id) => valid.has(id)));
@@ -186,6 +191,10 @@ function render() {
     ["style", p.style],
   ])
     $(key).value = value;
+  const meta = P.sessionMeta(p);
+  if ($("session-meta"))
+    $("session-meta").textContent =
+      `${meta.bpm} BPM · ${meta.key} · ${meta.timeSignature} · ${meta.durationSec.toFixed(1)}s`;
   $("undo").disabled = !history.past.length;
   $("redo").disabled = !history.future.length;
   $("loop").value =
@@ -548,12 +557,431 @@ function render() {
     }
   }
   noteFields();
+  renderAudioRegions();
   $("candidate-actions").hidden = !candidate;
   $("audition").textContent = audition ? "Hear Original" : "Hear Variation";
   $("generate").disabled = generating || !capabilities?.modes?.variation || !c;
   $("duplicate").disabled = !c;
   $("delete-clip").disabled = !c;
   $("add-note").disabled = !c || audition;
+}
+function createSvgElement(tag) {
+  return document.createElementNS
+    ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+    : document.createElement(tag);
+}
+function renderAudioRegions() {
+  const container = $("audio-regions");
+  if (!container) return;
+  container.replaceChildren();
+  const regions = project().audioRegions || [];
+  if (!regions.length) {
+    const empty = document.createElement("div");
+    empty.className = "audio-empty";
+    empty.textContent =
+      "No audio regions yet. Click Record Mic or Import Audio to capture a waveform region.";
+    container.append(empty);
+    return;
+  }
+  regions.forEach((r) => {
+    const card = document.createElement("div");
+    card.className = "audio-region";
+    const top = document.createElement("div");
+    top.className = "audio-region-top";
+    const nameInput = input("text", r.name, `${r.name} name`, (v) =>
+      edit((p) => {
+        const target = (p.audioRegions || []).find((x) => x.id === r.id);
+        if (target) target.name = v.trim() || r.name;
+      }),
+    );
+    nameInput.maxLength = 64;
+    const barLabel = document.createElement("label");
+    barLabel.textContent = "Start bar";
+    const barInput = input(
+      "number",
+      Math.floor(r.startTick / P.BAR) + 1,
+      `${r.name} start bar`,
+      (v) =>
+        edit((p) => {
+          const target = (p.audioRegions || []).find((x) => x.id === r.id);
+          if (target)
+            target.startTick = Math.max(0, Math.min(7, Math.round(v) - 1)) * P.BAR;
+        }),
+      1,
+      8,
+    );
+    barLabel.append(barInput);
+    const startLabel = document.createElement("label");
+    startLabel.textContent = "Trim start (s)";
+    const startInput = input(
+      "number",
+      r.trimStartSec,
+      `${r.name} trim start`,
+      (v) =>
+        edit((p) => {
+          const idx = (p.audioRegions || []).findIndex((x) => x.id === r.id);
+          if (idx >= 0)
+            p.audioRegions[idx] = P.trimRegion(
+              p.audioRegions[idx],
+              v,
+              p.audioRegions[idx].trimEndSec,
+            );
+        }),
+      0,
+      r.durationSec,
+    );
+    startInput.step = "0.05";
+    startLabel.append(startInput);
+    const endLabel = document.createElement("label");
+    endLabel.textContent = "Trim end (s)";
+    const endInput = input(
+      "number",
+      r.trimEndSec,
+      `${r.name} trim end`,
+      (v) =>
+        edit((p) => {
+          const idx = (p.audioRegions || []).findIndex((x) => x.id === r.id);
+          if (idx >= 0)
+            p.audioRegions[idx] = P.trimRegion(
+              p.audioRegions[idx],
+              p.audioRegions[idx].trimStartSec,
+              v,
+            );
+        }),
+      0.05,
+      r.durationSec,
+    );
+    endInput.step = "0.05";
+    endLabel.append(endInput);
+    const muteBtn = button(
+      "M",
+      () =>
+        edit((p) => {
+          const target = (p.audioRegions || []).find((x) => x.id === r.id);
+          if (target) target.muted = !target.muted;
+        }),
+      `Mute ${r.name}`,
+    );
+    muteBtn.setAttribute("aria-pressed", String(r.muted));
+    const hearBtn = button(
+      "Hear",
+      () => auditionRegion(r.id),
+      `Audition ${r.name}`,
+    );
+    const wavBtn = button(
+      "WAV",
+      () => exportRegionWav(r.id),
+      `Export ${r.name} WAV stem`,
+    );
+    const delBtn = button(
+      "Delete",
+      () =>
+        edit((p) => {
+          p.audioRegions = (p.audioRegions || []).filter((x) => x.id !== r.id);
+        }),
+      `Delete ${r.name}`,
+    );
+    const summary = document.createElement("small");
+    summary.textContent = `${(r.trimEndSec - r.trimStartSec).toFixed(2)}s / ${r.durationSec.toFixed(2)}s`;
+    top.append(
+      nameInput,
+      barLabel,
+      startLabel,
+      endLabel,
+      summary,
+      muteBtn,
+      hearBtn,
+      wavBtn,
+      delBtn,
+    );
+    const waveWrap = document.createElement("div");
+    waveWrap.className = "waveform-wrap";
+    const svg = createSvgElement("svg");
+    svg.setAttribute("class", "waveform-svg");
+    svg.setAttribute("viewBox", "0 0 100 32");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const peaks = r.peaks.length ? r.peaks : [0.05];
+    const startFrac = r.trimStartSec / r.durationSec;
+    const endFrac = r.trimEndSec / r.durationSec;
+    const step = 100 / peaks.length;
+    peaks.forEach((peak, idx) => {
+      const frac = idx / peaks.length;
+      const inTrim = frac >= startFrac && frac <= endFrac;
+      const h = Math.max(1.5, peak * 28);
+      const rect = createSvgElement("rect");
+      rect.setAttribute("x", String((idx * step).toFixed(2)));
+      rect.setAttribute("y", String(((32 - h) / 2).toFixed(2)));
+      rect.setAttribute("width", String(Math.max(0.5, step * 0.72).toFixed(2)));
+      rect.setAttribute("height", String(h.toFixed(2)));
+      rect.setAttribute("fill", inTrim ? "#54cbb1" : "#494b4e");
+      svg.append(rect);
+    });
+    waveWrap.append(svg);
+    card.append(top, waveWrap);
+    container.append(card);
+  });
+}
+function addAudioRegionFromBuffer(name, buffer, startTick = 0) {
+  const channelData = buffer.getChannelData(0);
+  const durationSec = Number(
+    (buffer.duration || channelData.length / (buffer.sampleRate || 44100)).toFixed(3),
+  );
+  const region = {
+    id: P.id(),
+    name: name.slice(0, 64) || "Audio Take",
+    startTick,
+    durationSec: Math.max(0.05, durationSec),
+    trimStartSec: 0,
+    trimEndSec: Math.max(0.05, durationSec),
+    volume: 0.85,
+    muted: false,
+    peaks: P.computePeaks(channelData, 96),
+  };
+  audioBuffers.set(region.id, buffer);
+  edit((p) => {
+    if (!Array.isArray(p.audioRegions)) p.audioRegions = [];
+    p.audioRegions.push(region);
+  });
+  status(`Added audio region: ${region.name} (${region.durationSec.toFixed(2)}s).`);
+  return region;
+}
+async function auditionRegion(regionId) {
+  stop();
+  const region = (project().audioRegions || []).find((r) => r.id === regionId);
+  const buffer = audioBuffers.get(regionId);
+  if (!region) return;
+  if (!buffer) {
+    status("Audio buffer is not loaded in memory for this region.");
+    return;
+  }
+  try {
+    ensureAudio();
+    await audio.resume();
+    const src = audio.createBufferSource();
+    const gain = audio.createGain();
+    src.buffer = buffer;
+    gain.gain.value = region.volume;
+    src.connect(gain);
+    gain.connect(master);
+    const dur = Math.max(0.05, region.trimEndSec - region.trimStartSec);
+    src.start(audio.currentTime, region.trimStartSec, dur);
+    voices.add(src);
+    src.onended = () => {
+      voices.delete(src);
+      src.disconnect();
+      gain.disconnect();
+    };
+    status(`Auditioning ${region.name} (${dur.toFixed(2)}s).`);
+  } catch {
+    status("Could not audition audio region.");
+  }
+}
+function sliceBufferChannels(buffer, trimStartSec, trimEndSec) {
+  const sr = buffer.sampleRate || 44100;
+  const startSample = Math.max(0, Math.floor(trimStartSec * sr));
+  const endSample = Math.min(buffer.length, Math.ceil(trimEndSec * sr));
+  const count = Math.max(1, buffer.numberOfChannels || 1);
+  const channels = [];
+  for (let c = 0; c < count; c++) {
+    channels.push(buffer.getChannelData(c).slice(startSample, endSample));
+  }
+  return { channels, sampleRate: sr };
+}
+function exportRegionWav(regionId) {
+  const p = project();
+  const region = (p.audioRegions || []).find((r) => r.id === regionId);
+  const buffer = audioBuffers.get(regionId);
+  if (!region) return;
+  if (!buffer) {
+    status("Cannot export WAV: audio buffer is not loaded in this session.");
+    return;
+  }
+  const { channels, sampleRate } = sliceBufferChannels(
+    buffer,
+    region.trimStartSec,
+    region.trimEndSec,
+  );
+  const meta = P.sessionMeta(p);
+  const bytes = P.encodeWav(channels, sampleRate, {
+    title: region.name,
+    bpm: meta.bpm,
+    key: meta.key,
+    style: meta.style,
+  });
+  const slug =
+    region.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "audio-region";
+  download(bytes, `${slug}.wav`, "audio/wav");
+  status(`Exported WAV stem: ${slug}.wav.`);
+}
+async function toggleRecording() {
+  if (recording && mediaRecorder) {
+    mediaRecorder.stop();
+    recording = false;
+    $("record-mic").textContent = "Record Mic";
+    $("record-mic").classList.remove("recording-active");
+    $("recording-status").textContent = "Processing...";
+    return;
+  }
+  if (!globalThis.navigator?.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
+    status("Microphone recording is not supported in this browser.");
+    return;
+  }
+  try {
+    ensureAudio();
+    await audio.resume();
+    mediaStream = await globalThis.navigator.mediaDevices.getUserMedia({
+      audio: true,
+    });
+    recordedChunks = [];
+    mediaRecorder = new globalThis.MediaRecorder(mediaStream);
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+    };
+    mediaRecorder.onstop = async () => {
+      mediaStream?.getTracks().forEach((t) => t.stop());
+      mediaStream = null;
+      try {
+        const blob = new Blob(recordedChunks, {
+          type: mediaRecorder.mimeType || "audio/webm",
+        });
+        const decoded = await audio.decodeAudioData(await blob.arrayBuffer());
+        const takeNumber = (project().audioRegions || []).length + 1;
+        addAudioRegionFromBuffer(`Mic Take ${takeNumber}`, decoded, 0);
+        $("recording-status").textContent = "Idle";
+      } catch {
+        $("recording-status").textContent = "Idle";
+        status("Could not decode recorded audio.");
+      }
+    };
+    mediaRecorder.start();
+    recording = true;
+    $("record-mic").textContent = "Stop Recording";
+    $("record-mic").classList.add("recording-active");
+    $("recording-status").textContent = "Recording...";
+    status("Recording from microphone...");
+  } catch {
+    recording = false;
+    $("recording-status").textContent = "Idle";
+    status("Microphone access was denied or unavailable.");
+  }
+}
+async function renderOfflineWav(options = {}) {
+  if (!globalThis.OfflineAudioContext)
+    throw new Error("Offline audio rendering is not supported in this browser.");
+  const p = project();
+  const sampleRate = 44100;
+  const secondsPerTick = 60 / p.bpm / P.PPQ;
+  const totalSec = p.lengthTicks * secondsPerTick;
+  const ctx = new globalThis.OfflineAudioContext(
+    2,
+    Math.ceil(totalSec * sampleRate),
+    sampleRate,
+  );
+  const offlineMaster = ctx.createGain();
+  offlineMaster.gain.value = 0.5;
+  offlineMaster.connect(ctx.destination);
+  const solo = p.tracks.some((t) => t.solo);
+  const tracks = options.trackId
+    ? p.tracks.filter((t) => t.id === options.trackId)
+    : p.tracks;
+  tracks.forEach((t) => {
+    if (!options.trackId && (t.muted || (solo && !t.solo))) return;
+    if (!t.volume) return;
+    p.clips
+      .filter((c) => c.trackId === t.id)
+      .forEach((c) => {
+        c.notes.forEach((n) => {
+          const start = (c.startTick + n.startTick) * secondsPerTick;
+          const dur = Math.max(0.02, n.durationTicks * secondsPerTick);
+          const end = start + dur;
+          const peak = ((t.volume * n.velocity) / 127) * 0.25;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          const pan = ctx.createStereoPanner();
+          osc.type = t.wave;
+          osc.frequency.value = 440 * 2 ** ((n.pitch - 69) / 12);
+          pan.pan.value = t.pan;
+          gain.gain.setValueAtTime(0, start);
+          gain.gain.linearRampToValueAtTime(peak, start + 0.005);
+          gain.gain.setValueAtTime(
+            peak * 0.8,
+            Math.max(start + 0.005, end - 0.015),
+          );
+          gain.gain.linearRampToValueAtTime(0, end);
+          osc.connect(gain);
+          gain.connect(pan);
+          pan.connect(offlineMaster);
+          osc.start(start);
+          osc.stop(end);
+        });
+      });
+  });
+  if (!options.trackId) {
+    (p.audioRegions || []).forEach((r) => {
+      if (r.muted || !r.volume) return;
+      const buf = audioBuffers.get(r.id);
+      if (!buf) return;
+      const src = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      src.buffer = buf;
+      gain.gain.value = r.volume;
+      src.connect(gain);
+      gain.connect(offlineMaster);
+      const start = r.startTick * secondsPerTick;
+      const dur = Math.min(totalSec - start, r.trimEndSec - r.trimStartSec);
+      if (dur > 0) src.start(start, r.trimStartSec, dur);
+    });
+  }
+  const rendered = await ctx.startRendering();
+  const meta = P.sessionMeta(p);
+  return P.encodeWav(
+    [rendered.getChannelData(0), rendered.getChannelData(1)],
+    sampleRate,
+    {
+      title: options.title || meta.name,
+      bpm: meta.bpm,
+      key: meta.key,
+      style: meta.style,
+    },
+  );
+}
+async function exportWavMix() {
+  try {
+    status("Rendering WAV mix...");
+    const bytes = await renderOfflineWav();
+    download(bytes, "session-mix.wav", "audio/wav");
+    status("Exported WAV mix with tempo & key metadata.");
+  } catch (e) {
+    status(e.message);
+  }
+}
+async function exportWavStems() {
+  try {
+    const p = project();
+    status("Rendering WAV stems...");
+    let count = 0;
+    for (const t of p.tracks) {
+      const slug =
+        t.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "track";
+      const bytes = await renderOfflineWav({ trackId: t.id, title: t.name });
+      download(bytes, `${slug}-stem.wav`, "audio/wav");
+      count++;
+    }
+    for (const r of p.audioRegions || []) {
+      if (!audioBuffers.has(r.id)) continue;
+      exportRegionWav(r.id);
+      count++;
+    }
+    status(`Exported ${count} WAV audio stems with session metadata.`);
+  } catch (e) {
+    status(e.message);
+  }
 }
 function noteName(p) {
   return (
@@ -955,6 +1383,34 @@ async function start() {
     anchor = audio.currentTime + 0.05;
     scheduledUntil = 0;
     sendMidiControls();
+    const p = project();
+    const secondsPerTick = 60 / p.bpm / P.PPQ;
+    (p.audioRegions || []).forEach((r) => {
+      if (r.muted || !r.volume) return;
+      const buf = audioBuffers.get(r.id);
+      if (!buf || r.startTick < p.loop.startTick || r.startTick >= p.loop.endTick)
+        return;
+      const src = audio.createBufferSource();
+      const gain = audio.createGain();
+      src.buffer = buf;
+      gain.gain.value = r.volume;
+      src.connect(gain);
+      gain.connect(master);
+      const when = anchor + (r.startTick - p.loop.startTick) * secondsPerTick;
+      const dur = Math.min(
+        r.trimEndSec - r.trimStartSec,
+        (p.loop.endTick - r.startTick) * secondsPerTick,
+      );
+      if (dur > 0) {
+        src.start(when, r.trimStartSec, dur);
+        voices.add(src);
+        src.onended = () => {
+          voices.delete(src);
+          src.disconnect();
+          gain.disconnect();
+        };
+      }
+    });
     $("play").textContent = "Stop";
     schedule();
     animate();
@@ -1098,6 +1554,23 @@ $("export-stems").onclick = () => {
     status(`Exported ${stems.length} individual MIDI stems.`);
   } catch (e) {
     status(e.message);
+  }
+};
+$("export-wav").onclick = exportWavMix;
+$("export-wav-stems").onclick = exportWavStems;
+$("record-mic").onclick = toggleRecording;
+$("import-audio").onchange = async (e) => {
+  try {
+    const file = e.target.files[0];
+    if (!file) return;
+    ensureAudio();
+    const decoded = await audio.decodeAudioData(await file.arrayBuffer());
+    const name = file.name.replace(/\.[^.]+$/, "") || "Imported Audio";
+    addAudioRegionFromBuffer(name, decoded, 0);
+  } catch {
+    status("Could not import audio file.");
+  } finally {
+    e.target.value = "";
   }
 };
 $("midi-connect").onclick = connectMidi;

@@ -10,6 +10,9 @@
     <header class="app-header">
       <div class="brand">CS Music Platform <small>Session Studio</small></div>
       <input id="project-name" aria-label="Project name" maxlength="64" />
+      <span id="session-meta" class="session-meta" aria-label="Session metadata"
+        >120 BPM · C Major · 4/4 · 16.0s</span
+      >
       <div class="actions">
         <button id="undo" title="Undo">Undo</button
         ><button id="redo" title="Redo">Redo</button>
@@ -23,6 +26,8 @@
         /></label>
         <button id="export-midi">Export MIDI</button>
         <button id="export-stems">Export Stems</button>
+        <button id="export-wav">Export WAV</button>
+        <button id="export-wav-stems">WAV Stems</button>
       </div>
     </header>
     <main>
@@ -92,6 +97,22 @@
             <div id="playhead" aria-hidden="true"></div>
           </div>
         </div>
+      </section>
+      <section class="recording" aria-labelledby="recording-heading">
+        <div class="section-heading">
+          <h2 id="recording-heading">Audio Recording &amp; Waveform Regions</h2>
+          <span id="recording-status">Idle</span>
+          <div class="actions">
+            <button id="record-mic" type="button">Record Mic</button>
+            <label class="file-button"
+              >Import Audio<input
+                id="import-audio"
+                type="file"
+                accept="audio/*,.wav"
+            /></label>
+          </div>
+        </div>
+        <div id="audio-regions" class="audio-regions"></div>
       </section>
       <section class="editor" aria-label="Piano roll editor">
         <div class="section-heading">
