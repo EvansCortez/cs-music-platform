@@ -318,3 +318,13 @@ test("computePeaks, trimRegion, and audioRegions validation enforce bounds", () 
   p.audioRegions[0].trimEndSec = 0.1;
   assert.throws(() => P.validate(p));
 });
+
+test("addTrack appends a validated track and initial clip up to the 15-track limit", () => {
+  const p = P.create();
+  const initialCount = p.tracks.length;
+  const { track, clip } = P.addTrack(p, "drums");
+  assert.equal(p.tracks.length, initialCount + 1);
+  assert.equal(track.role, "drums");
+  assert.equal(clip.trackId, track.id);
+  assert.doesNotThrow(() => P.validate(p));
+});

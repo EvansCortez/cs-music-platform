@@ -165,6 +165,9 @@ main {
   gap: 9px;
   margin-left: auto;
 }
+#master-volume {
+  width: 72px;
+}
 .output meter {
   width: 100px;
 }
@@ -289,8 +292,23 @@ main {
   display: block;
   color: #20302c;
   font-weight: 400;
-  margin-top: 8px;
+  margin-top: 2px;
   white-space: nowrap;
+}
+.clip-preview {
+  position: absolute;
+  left: 6px;
+  right: 10px;
+  bottom: 5px;
+  height: 18px;
+  pointer-events: none;
+}
+.clip-note {
+  position: absolute;
+  height: 3px;
+  min-width: 2px;
+  border-radius: 1px;
+  background: rgb(16 21 21 / 55%);
 }
 .clip.selected {
   border-color: #fff;
@@ -471,6 +489,29 @@ fieldset input[type="number"] {
 }
 .piano-row:nth-child(2n) .note-lane {
   background-color: #25272a;
+}
+.piano-row.in-scale .key {
+  background: #384442;
+  color: #dff5ef;
+}
+.piano-row.in-scale .note-lane {
+  background-color: rgb(84 203 177 / 7%);
+}
+.midi-note.ai-modified {
+  background: #e1ad54;
+  border-color: #f8d47c;
+}
+.midi-note.ai-generated {
+  background: #9f7aea;
+  border-color: #d6bcfa;
+}
+.ai-diff {
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #25282c;
+  border: 1px solid #3f4348;
+  color: #d7dce0;
 }
 .midi-note {
   position: absolute;

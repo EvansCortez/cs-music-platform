@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>CS Music Platform | Session Studio</title>
-    <link rel="stylesheet" href="studio.css?v=5" />
+    <link rel="stylesheet" href="studio.css?v=6" />
   </head>
   <body>
     <header class="app-header">
@@ -33,6 +33,14 @@
     <main>
       <section class="transport" aria-label="Transport">
         <button id="play" class="primary">Play</button>
+        <button
+          id="metronome"
+          type="button"
+          aria-pressed="false"
+          title="Metronome click track"
+        >
+          Click
+        </button>
         <output id="position" aria-label="Bar beat step">1.1.1</output>
         <label
           >Tempo<input id="bpm" type="number" min="70" max="180" step="1"
@@ -72,7 +80,15 @@
           </select>
         </div>
         <div class="output">
-          <label for="meter">Master peak</label
+          <label
+            >Master<input
+              id="master-volume"
+              type="range"
+              min="0"
+              max="100"
+              value="50"
+          /></label>
+          <label for="meter">Peak</label
           ><meter id="meter" min="0" max="1" value="0"></meter
           ><output id="level">Silence</output>
         </div>
@@ -82,6 +98,15 @@
           <h1>Arrangement</h1>
           <span>8 bars</span>
           <div class="actions">
+            <select id="new-track-role" aria-label="New track role">
+              <option value="lead">Lead</option>
+              <option value="pad">Pad</option>
+              <option value="chords">Chords</option>
+              <option value="bass">Bass</option>
+              <option value="drums">Drums</option>
+              <option value="other">Other</option>
+            </select>
+            <button id="add-track" type="button">+ Add Track</button>
             <label
               >Pattern Library<select
                 id="preset-select"
@@ -266,10 +291,23 @@
             >Amount<input id="amount" type="range" min="0" max="100" value="30"
           /></label>
           <label>Grid<select id="quantize" disabled></select></label>
+          <label
+            >Seed<input
+              id="ai-seed"
+              type="number"
+              min="0"
+              max="4294967295"
+              placeholder="Random"
+          /></label>
           <button id="generate" disabled>Generate Variation</button>
+          <button id="generate-takes" type="button" disabled>
+            Generate 3 Takes
+          </button>
           <span id="lock-count">0 protected</span
           ><button id="clear-locks" disabled>Clear Locks</button>
           <div id="candidate-actions" class="actions" hidden>
+            <div id="take-tabs" class="actions"></div>
+            <span id="ai-diff" class="ai-diff"></span>
             <button id="audition">Hear Variation</button
             ><button id="accept" class="primary">Accept</button
             ><button id="reject">Reject</button>
@@ -346,7 +384,7 @@
         </div>
       </footer>
     </main>
-    <script src="project.js?v=5"></script>
-    <script src="studio.js?v=5"></script>
+    <script src="project.js?v=6"></script>
+    <script src="studio.js?v=6"></script>
   </body>
 </html>

@@ -646,3 +646,78 @@ test("DAW dock tabs toggle active panel visibility cleanly", async () => {
   assert.equal(app.elements.get("panel-bridge").hidden, false);
   assert.equal(app.elements.get("panel-ai").hidden, true);
 });
+
+test("Phase 1 upgrades: metronome schedules clicks, addTrack adds 5th track, scale highlights in-key rows", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  // Master volume updates gain
+  app.elements.get("master-volume").value = 80;
+  app.elements.get("master-volume").oninput();
+  assert.equal(app.run("masterVolume"), 0.8);
+  // Metronome schedules a beat click on start() even with 0 notes
+  app.elements.get("metronome").onclick();
+  assert.equal(app.run("metronomeEnabled"), true);
+  await app.run("start()");
+  assert.ok(app.oscillators.some((o) => o.frequency.value === 1040));
+  app.run("stop()");
+  // Add Track appends a 5th track and selects its clip
+  app.context.document.getElementById("new-track-role").value = "drums";
+  app.elements.get("add-track").onclick();
+  assert.equal(app.run("project().tracks.length"), 5);
+  assert.equal(app.run("project().tracks[4].role"), "drums");
+  // Scale highlighting marks C major rows correctly
+  assert.equal(app.run('inScale(60, { tonic: "C", scale: "major" })'), true);
+  assert.equal(app.run('inScale(61, { tonic: "C", scale: "major" })'), false);
+});
+
+test("Phase 2 upgrades: seed input, AI diff summary, and 3-take A/B/C switching", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const note = app.run("clip().notes[0]");
+  const reqClip = app.run("clip()");
+  const sentSeeds = [];
+  app.context.fetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    sentSeeds.push(body.seed);
+    return {
+      ok: true,
+      json: async () => ({
+        seed: body.seed,
+        warnings: [],
+        candidates: [
+          {
+            sourceClipId: reqClip.id,
+            removedNotes: [],
+            clip: {
+              trackId: reqClip.trackId,
+              startTick: reqClip.startTick,
+              lengthTicks: reqClip.lengthTicks,
+              notes: [
+                { ...note, pitch: note.pitch + (body.seed % 3), origin: "modified" },
+                {
+                  id: "gen-1",
+                  pitch: 76,
+                  startTick: 240,
+                  durationTicks: 120,
+                  velocity: 90,
+                  origin: "generated",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+  };
+  app.context.document.getElementById("ai-seed").value = "100";
+  await app.run("generateTakes(3)");
+  assert.deepEqual(sentSeeds, [100, 101, 102]);
+  assert.equal(app.run("takes.length"), 3);
+  assert.equal(app.elements.get("take-tabs").children.length, 3);
+  assert.equal(app.elements.get("ai-diff").textContent, "1 modified · 1 added");
+  // Switch to Take 2
+  app.elements.get("take-tabs").children[1].onclick();
+  assert.equal(app.run("activeTakeIndex"), 1);
+  assert.equal(app.run("candidate.clip.notes[0].pitch"), note.pitch + 2);
+});

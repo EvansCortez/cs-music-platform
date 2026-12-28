@@ -41,6 +41,53 @@
       volume: 0.38,
     },
   ];
+  function addTrack(p, role = "lead") {
+    const colors = [
+      "#54cbb1",
+      "#e1ad54",
+      "#e78292",
+      "#89b5e8",
+      "#b794f4",
+      "#f6ad55",
+      "#68d391",
+      "#f687b3",
+    ];
+    const roleDefaults = {
+      lead: { wave: "sine", pitch: 72, volume: 0.72 },
+      pad: { wave: "triangle", pitch: 69, volume: 0.58 },
+      chords: { wave: "triangle", pitch: 64, volume: 0.6 },
+      bass: { wave: "sawtooth", pitch: 48, volume: 0.66 },
+      drums: { wave: "square", pitch: 36, volume: 0.7 },
+      other: { wave: "square", pitch: 64, volume: 0.48 },
+    };
+    const spec = roleDefaults[role] || roleDefaults.other;
+    const label = role.charAt(0).toUpperCase() + role.slice(1);
+    const sameCount = p.tracks.filter((t) => t.role === role).length;
+    const track = {
+      id: id(),
+      name: sameCount ? `${label} ${sameCount + 1}` : label,
+      role: roles.includes(role) ? role : "other",
+      wave: spec.wave,
+      pitch: spec.pitch,
+      color: colors[p.tracks.length % colors.length],
+      volume: spec.volume,
+      muted: false,
+      solo: false,
+      pan: 0,
+    };
+    p.tracks.push(track);
+    const clipObj = {
+      id: id(),
+      trackId: track.id,
+      name: track.name,
+      startTick: 0,
+      lengthTicks: BAR,
+      notes: [],
+    };
+    p.clips.push(clipObj);
+    validate(p);
+    return { track, clip: clipObj };
+  }
   function create() {
     const now = new Date().toISOString();
     const tracks = presets.map((p) => ({
@@ -946,6 +993,7 @@
     presets,
     patternLibrary,
     applyPreset,
+    addTrack,
     create,
     validate,
     migrate,

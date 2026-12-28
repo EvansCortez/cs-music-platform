@@ -6,9 +6,13 @@ let history = new P.History(P.create()),
   selectedNote = null;
 let candidate = null,
   sourceRequest = null,
+  takes = [],
+  activeTakeIndex = 0,
   capabilities = null,
   audition = false,
-  generating = false;
+  generating = false,
+  metronomeEnabled = false,
+  masterVolume = 0.5;
 let audio,
   master,
   analyser,
@@ -354,6 +358,23 @@ function render() {
         const count = document.createElement("small");
         count.textContent = `${c.notes.length} notes`;
         b.append(count);
+        if (c.notes.length) {
+          const preview = document.createElement("div");
+          preview.className = "clip-preview";
+          preview.setAttribute("aria-hidden", "true");
+          const minP = Math.min(...c.notes.map((n) => n.pitch));
+          const maxP = Math.max(...c.notes.map((n) => n.pitch));
+          const spanP = Math.max(12, maxP - minP);
+          c.notes.slice(0, 64).forEach((n) => {
+            const dot = document.createElement("span");
+            dot.className = "clip-note";
+            dot.style.left = `${(n.startTick / c.lengthTicks) * 100}%`;
+            dot.style.width = `${Math.max(2, (n.durationTicks / c.lengthTicks) * 100)}%`;
+            dot.style.bottom = `${((n.pitch - minP) / spanP) * 14}px`;
+            preview.append(dot);
+          });
+          b.append(preview);
+        }
         const handle = document.createElement("span");
         handle.className = "resize-handle";
         handle.title = "Resize clip";
@@ -416,7 +437,7 @@ function render() {
     $("piano").style.setProperty?.("--step-px", `${stepPx}px`);
     for (let pitch = high; pitch >= low; pitch--) {
       const row = document.createElement("div");
-      row.className = "piano-row";
+      row.className = "piano-row" + (inScale(pitch, p.key) ? " in-scale" : "");
       const key = button(
         noteName(pitch),
         () => previewPitch(pitch),
@@ -452,6 +473,7 @@ function render() {
         if (clip()?.notes.some((n) => n.id === id)) {
           selectNote(id);
           render();
+          previewPitch(pitch);
         }
       };
       notes
@@ -468,7 +490,13 @@ function render() {
           b.className =
             "midi-note" +
             (selectionIds().has(n.id) ? " selected" : "") +
-            (isLocked(c.id, n.id) ? " ai-locked" : "");
+            (isLocked(c.id, n.id) ? " ai-locked" : "") +
+            (audition && candidate && n.origin === "modified"
+              ? " ai-modified"
+              : "") +
+            (audition && candidate && n.origin === "generated"
+              ? " ai-generated"
+              : "");
           b.setAttribute("aria-pressed", String(selectionIds().has(n.id)));
           if (isLocked(c.id, n.id)) {
             b.textContent = "L";
@@ -567,9 +595,13 @@ function render() {
   }
   noteFields();
   renderAudioRegions();
+  renderTakeControls();
   $("candidate-actions").hidden = !candidate;
   $("audition").textContent = audition ? "Hear Original" : "Hear Variation";
-  $("generate").disabled = generating || !capabilities?.modes?.variation || !c;
+  const aiDisabled = generating || !capabilities?.modes?.variation || !c;
+  $("generate").disabled = aiDisabled;
+  if ($("generate-takes")) $("generate-takes").disabled = aiDisabled;
+  if ($("add-track")) $("add-track").disabled = p.tracks.length >= 15;
   $("duplicate").disabled = !c;
   $("delete-clip").disabled = !c;
   $("add-note").disabled = !c || audition;
@@ -994,6 +1026,62 @@ async function exportWavStems() {
     status(e.message);
   }
 }
+const scaleIntervals = {
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+};
+const tonicOffsets = {
+  C: 0,
+  "C#": 1,
+  D: 2,
+  "D#": 3,
+  E: 4,
+  F: 5,
+  "F#": 6,
+  G: 7,
+  "G#": 8,
+  A: 9,
+  "A#": 10,
+  B: 11,
+};
+function inScale(pitch, key) {
+  const root = tonicOffsets[key?.tonic] ?? 0;
+  const intervals = scaleIntervals[key?.scale] || scaleIntervals.major;
+  return intervals.includes(((pitch - root) % 12 + 12) % 12);
+}
+function aiDiffSummary(cand) {
+  if (!cand?.clip?.notes) return "";
+  const modified = cand.clip.notes.filter((n) => n.origin === "modified").length;
+  const generated = cand.clip.notes.filter((n) => n.origin === "generated").length;
+  const removed = (cand.removedNotes || []).length;
+  const parts = [];
+  if (modified) parts.push(`${modified} modified`);
+  if (generated) parts.push(`${generated} added`);
+  if (removed) parts.push(`${removed} removed`);
+  return parts.length ? parts.join(" · ") : "No changes";
+}
+function renderTakeControls() {
+  const tabs = $("take-tabs");
+  const diff = $("ai-diff");
+  if (diff) diff.textContent = candidate ? aiDiffSummary(candidate) : "";
+  if (!tabs) return;
+  tabs.replaceChildren();
+  if (takes.length <= 1) return;
+  takes.forEach((take, idx) => {
+    const b = button(
+      `Take ${idx + 1}`,
+      () => {
+        activeTakeIndex = idx;
+        candidate = take.candidate;
+        render();
+        status(`Viewing Take ${idx + 1} (Seed ${take.seed}): ${aiDiffSummary(candidate)}.`);
+      },
+      `Switch to Take ${idx + 1} (Seed ${take.seed})`,
+    );
+    b.setAttribute("aria-pressed", String(idx === activeTakeIndex));
+    tabs.append(b);
+  });
+}
 function noteName(p) {
   return (
     ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][p % 12] +
@@ -1139,48 +1227,141 @@ async function connect() {
     status("AI offline. Editing, saving and export remain available.");
   }
 }
-async function generate() {
+function parseSeedInput() {
+  const raw = $("ai-seed")?.value?.trim?.() || "";
+  if (!raw) return undefined;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 0 || num > 4294967295)
+    throw new Error("Seed must be an integer between 0 and 4294967295.");
+  return num;
+}
+async function generate(seedOverride) {
   if ($("generate").disabled) return;
-  const request = currentRequest(),
-    snapshot = JSON.stringify(request);
+  const baseRequest = currentRequest(),
+    snapshot = JSON.stringify(baseRequest);
+  let seed;
+  try {
+    seed = seedOverride !== undefined ? seedOverride : parseSeedInput();
+  } catch (e) {
+    status(e.message);
+    return;
+  }
+  const payload = seed !== undefined ? { ...baseRequest, seed } : baseRequest;
   generating = true;
   $("generate").disabled = true;
+  if ($("generate-takes")) $("generate-takes").disabled = true;
   status("Generating variation...");
   try {
     const result = await jsonFetch("/v2/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
+      body: JSON.stringify(payload),
     });
     if (JSON.stringify(currentRequest()) !== snapshot)
       throw new Error("Source changed. Generate again.");
     const next = result.candidates?.[0];
-    P.accept(new P.History(project()), next, request, currentRequest());
+    P.accept(new P.History(project()), next, baseRequest, currentRequest());
     stop();
+    takes = [{ candidate: next, seed: result.seed, warnings: result.warnings }];
+    activeTakeIndex = 0;
     candidate = next;
-    sourceRequest = request;
+    sourceRequest = baseRequest;
     audition = false;
+    if ($("ai-seed") && seed === undefined) $("ai-seed").placeholder = `Last: ${result.seed}`;
     render();
     status(
-      `Preview ready. Seed ${result.seed}. ${result.warnings?.join(" ") || ""}`,
+      `Preview ready. Seed ${result.seed}. ${aiDiffSummary(next)}. ${result.warnings?.join(" ") || ""}`,
     );
   } catch (e) {
     status(e.name === "AbortError" ? "AI request timed out." : e.message);
   } finally {
     generating = false;
-    $("generate").disabled = !capabilities || !clip();
+    const disabled = !capabilities || !clip();
+    $("generate").disabled = disabled;
+    if ($("generate-takes")) $("generate-takes").disabled = disabled;
+  }
+}
+async function generateTakes(count = 3) {
+  if ($("generate-takes")?.disabled) return;
+  const baseRequest = currentRequest(),
+    snapshot = JSON.stringify(baseRequest);
+  let startSeed;
+  try {
+    startSeed = parseSeedInput();
+  } catch (e) {
+    status(e.message);
+    return;
+  }
+  const baseSeed =
+    startSeed !== undefined ? startSeed : Math.floor(Math.random() * 1_000_000);
+  generating = true;
+  $("generate").disabled = true;
+  $("generate-takes").disabled = true;
+  status(`Generating ${count} takes...`);
+  try {
+    const results = [];
+    for (let i = 0; i < count; i++) {
+      const seed = (baseSeed + i) % 4294967295;
+      const result = await jsonFetch("/v2/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...baseRequest, seed }),
+      });
+      if (JSON.stringify(currentRequest()) !== snapshot)
+        throw new Error("Source changed. Generate again.");
+      const next = result.candidates?.[0];
+      P.accept(new P.History(project()), next, baseRequest, currentRequest());
+      results.push({ candidate: next, seed: result.seed, warnings: result.warnings });
+    }
+    stop();
+    takes = results;
+    activeTakeIndex = 0;
+    candidate = results[0].candidate;
+    sourceRequest = baseRequest;
+    audition = false;
+    render();
+    status(
+      `3 takes ready (Seeds ${results.map((r) => r.seed).join(", ")}). Switch takes to compare.`,
+    );
+  } catch (e) {
+    status(e.name === "AbortError" ? "AI request timed out." : e.message);
+  } finally {
+    generating = false;
+    const disabled = !capabilities || !clip();
+    $("generate").disabled = disabled;
+    $("generate-takes").disabled = disabled;
   }
 }
 function ensureAudio() {
   if (audio) return;
   audio = new AudioContext();
   master = audio.createGain();
-  master.gain.value = 0.5;
+  master.gain.value = masterVolume;
   analyser = audio.createAnalyser();
   analyser.fftSize = 256;
   samples = new Float32Array(256);
   master.connect(analyser);
   analyser.connect(audio.destination);
+}
+function playClick(time, accent) {
+  if (!audio || !master) return;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  const dur = accent ? 0.028 : 0.02;
+  osc.type = "triangle";
+  osc.frequency.value = accent ? 1040 : 720;
+  gain.gain.setValueAtTime(accent ? 0.24 : 0.14, time);
+  gain.gain.linearRampToValueAtTime(0, time + dur);
+  osc.connect(gain);
+  gain.connect(master);
+  osc.start(time);
+  osc.stop(time + dur);
+  voices.add(osc);
+  osc.onended = () => {
+    voices.delete(osc);
+    osc.disconnect();
+    gain.disconnect();
+  };
 }
 function trackChannel(trackId) {
   const index = project().tracks.findIndex((t) => t.id === trackId);
@@ -1498,6 +1679,13 @@ function schedule() {
           Math.min(e.note.durationTicks, p.loop.endTick - e.tick) * seconds,
         );
     }
+  if (metronomeEnabled) {
+    const firstBeat = Math.ceil(from / P.PPQ) * P.PPQ;
+    for (let beat = firstBeat; beat < until; beat += P.PPQ) {
+      const songTick = p.loop.startTick + (beat % span);
+      playClick(anchor + beat * seconds, songTick % P.BAR === 0);
+    }
+  }
   scheduledUntil = until;
   timer = setTimeout(schedule, 25);
 }
@@ -1603,6 +1791,30 @@ function download(bytes, name, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 $("play").onclick = start;
+$("metronome").onclick = () => {
+  metronomeEnabled = !metronomeEnabled;
+  $("metronome").setAttribute("aria-pressed", String(metronomeEnabled));
+  status(metronomeEnabled ? "Metronome click enabled." : "Metronome click off.");
+};
+$("master-volume").oninput = $("master-volume").onchange = () => {
+  masterVolume = Math.max(0, Math.min(1, Number($("master-volume").value) / 100));
+  if (master) master.gain.value = masterVolume;
+};
+$("add-track").onclick = () => {
+  const role = $("new-track-role")?.value || "lead";
+  let createdClipId = null;
+  edit((p) => {
+    const { clip: created } = P.addTrack(p, role);
+    createdClipId = created.id;
+  });
+  if (createdClipId && project().clips.some((c) => c.id === createdClipId)) {
+    selectedClip = createdClipId;
+    selectedNote = null;
+    selectedNotes.clear();
+    render();
+    status(`Added ${role} track. Undo removes it.`);
+  }
+};
 $("undo").onclick = () => {
   stop();
   audition = false;
@@ -1920,7 +2132,8 @@ $("clear-locks").onclick = () => {
   render();
   status("Clip locks cleared.");
 };
-$("generate").onclick = generate;
+$("generate").onclick = () => generate();
+$("generate-takes").onclick = () => generateTakes(3);
 $("audition").onclick = () => {
   try {
     if (JSON.stringify(sourceRequest) !== JSON.stringify(currentRequest()))
@@ -1937,6 +2150,8 @@ $("reject").onclick = () => {
   stop();
   candidate = null;
   sourceRequest = null;
+  takes = [];
+  activeTakeIndex = 0;
   audition = false;
   render();
   status("Variation discarded.");
@@ -1947,6 +2162,8 @@ $("accept").onclick = () => {
     P.accept(history, candidate, sourceRequest, currentRequest());
     candidate = null;
     sourceRequest = null;
+    takes = [];
+    activeTakeIndex = 0;
     audition = false;
     render();
     status("Variation accepted. Undo restores the original.");
