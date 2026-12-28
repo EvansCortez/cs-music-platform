@@ -17,8 +17,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 3-tier system diagram a
 ## Features
 
 ### Tier 1 — Browser DAW & Producer Workflow
-* **Lookahead Scheduler:** High-precision Web Audio clock (`AudioContext.currentTime`) lookahead scheduling with 1-bar, 2-bar, and 8-bar cycling, duration-aware voices, and a real-time output peak meter.
-* **Arrangement & Piano Roll:** Eight bars, four instrument tracks, clip placement/resizing/duplication, multi-note selection, group dragging, edge resizing, and 100-action atomic undo/redo.
+* **Lookahead Scheduler & Metronome:** High-precision Web Audio clock (`AudioContext.currentTime`) lookahead scheduling with 1-bar, 2-bar, and 8-bar cycling, an accented beat metronome (`Click`), master volume slider, and real-time output peak meter.
+* **Arrangement & Piano Roll:** Eight bars, up to 15 dynamic tracks (`+ Add Track` / remove track), miniature note previews inside Arrangement clips, in-key scale highlighting, audition-on-draw, multi-note selection, group dragging, edge resizing, and 100-action atomic undo/redo.
 * **Pattern Library:** Built-in undoable genre presets (*Lo-Fi Chill*, *House Groove*, *Synthwave Drive*, *Neo-Soul Pocket*).
 * **Synthesis & Plugin Voice:** Per-track waveform selection (Sine, Triangle, Sawtooth, Square) with real-time low-pass filter (`Cutoff`, `Resonance`) and ADSR (`Attack`, `Release`) controls.
 * **Keyboard Shortcuts:** `Space` (Play/Stop), `⌘/Ctrl+Z` (Undo), `⇧⌘/Ctrl+Z` / `⌘/Ctrl+Y` (Redo), `⌘/Ctrl+A` (Select All), `⌘/Ctrl+D` (Duplicate), `↑↓` (Transpose ±1 / `Shift` ±12), `←→` (Nudge ±1/16th), `Delete`/`Backspace` (Delete), `Escape` (Clear selection).
@@ -32,7 +32,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 3-tier system diagram a
 * **Web MIDI Output:** Direct hardware/virtual MIDI port output (`navigator.requestMIDIAccess()`) with timestamped Note On/Off, CC 7/10, and All Notes Off on stop.
 
 ### Tier 2 & 3 — AI Variations & Native Integration
-* **AI Clip Variations:** Capability discovery (`/v2/capabilities`), single-clip Markov variation generation (`markov-notes 1.4.0`), temporary auditioning, clip-scoped note locks, and atomic undoable acceptance.
+* **AI Clip Variations & MIDI Ingestion:** Capability discovery (`/v2/capabilities`), single-clip Markov variation generation (`markov-notes 1.4.0`), reproducible seed input, A/B/C 3-take comparison, color-coded diff preview, clip-scoped note locks, atomic undoable acceptance, and a zero-dependency MIDI dataset ingestion CLI (`backend/ingest_midi.py`).
 * **Real-Time Native Bridge (`/v2/bridge`):** WebSocket hub relaying `midi`, `sync` (BPM/PPQ/transport), and `voice` parameter frames between Session Studio and external plugins/DAWs.
 * **JUCE VST3/AU Prototype:** Polyphonic C++ synth voice + host DAW sync in [native/juce-plugin/](native/juce-plugin/README.md).
 

@@ -240,6 +240,23 @@ function render() {
       }),
     );
     name.maxLength = 64;
+    const headRow = document.createElement("div");
+    headRow.className = "track-head-row";
+    const removeTrackBtn = button(
+      "×",
+      () => {
+        if (project().tracks.length <= 1) return;
+        edit((p) => {
+          p.tracks = p.tracks.filter((x) => x.id !== t.id);
+          p.clips = p.clips.filter((c) => c.trackId !== t.id);
+        });
+        status(`Removed track: ${t.name}. Undo restores it.`);
+      },
+      `Remove ${t.name} track`,
+    );
+    removeTrackBtn.className = "track-remove";
+    removeTrackBtn.disabled = p.tracks.length <= 1;
+    headRow.append(name, removeTrackBtn);
     const controls = document.createElement("div");
     controls.className = "track-controls";
     for (const [symbol, key] of [
@@ -300,7 +317,7 @@ function render() {
       button("Hear", () => auditionTrack(t.id), `Audition ${t.name} sound`),
       button("MIDI", () => exportTrackStem(t.id), `Export ${t.name} MIDI stem`),
     );
-    head.append(name, sounds, controls);
+    head.append(headRow, sounds, controls);
     row.append(head);
     const lane = document.createElement("div");
     lane.className = "lane";
@@ -370,7 +387,7 @@ function render() {
             dot.className = "clip-note";
             dot.style.left = `${(n.startTick / c.lengthTicks) * 100}%`;
             dot.style.width = `${Math.max(2, (n.durationTicks / c.lengthTicks) * 100)}%`;
-            dot.style.bottom = `${((n.pitch - minP) / spanP) * 14}px`;
+            dot.style.bottom = `${((n.pitch - minP) / spanP) * 11}px`;
             preview.append(dot);
           });
           b.append(preview);
@@ -591,6 +608,18 @@ function render() {
         });
       row.append(lane);
       $("piano").append(row);
+    }
+    const scrollBox = $("piano").parentElement;
+    if (scrollBox && typeof scrollBox.scrollTop === "number") {
+      const targetPitch = pitches.length
+        ? Math.round(pitches.reduce((a, b) => a + b, 0) / pitches.length)
+        : project().tracks.find((t) => t.id === c.trackId)?.pitch ?? 60;
+      const rowIndex = Math.max(0, high - targetPitch);
+      const centerTop = Math.max(
+        0,
+        rowIndex * 22 - (scrollBox.clientHeight || 300) / 2 + 11,
+      );
+      scrollBox.scrollTop = centerTop;
     }
   }
   noteFields();
