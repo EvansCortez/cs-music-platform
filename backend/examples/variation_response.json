@@ -1,0 +1,68 @@
+{
+  "apiVersion": "2.0",
+  "mode": "variation",
+  "seed": 42,
+  "style": "balanced",
+  "bpm": 120,
+  "model": {
+    "id": "markov-notes",
+    "version": "1.4.0",
+    "family": "markov-chain",
+    "neural": false,
+    "trainedOn": "the target clip's notes plus built-in style priors"
+  },
+  "candidates": [
+    {
+      "candidateId": "cand-eafd1d7950058d63",
+      "sourceClipId": "c1",
+      "clip": {
+        "trackId": "t1",
+        "startTick": 15360,
+        "lengthTicks": 15360,
+        "notes": [
+          {
+            "id": "n1",
+            "pitch": 69,
+            "startTick": 0,
+            "durationTicks": 240,
+            "velocity": 96,
+            "origin": "source"
+          },
+          {
+            "id": "n2",
+            "pitch": 72,
+            "startTick": 360,
+            "durationTicks": 240,
+            "velocity": 88,
+            "origin": "modified",
+            "changed": [
+              "startTick"
+            ]
+          },
+          {
+            "id": "n3",
+            "pitch": 69,
+            "startTick": 960,
+            "durationTicks": 480,
+            "velocity": 90,
+            "origin": "modified",
+            "changed": [
+              "pitch"
+            ]
+          },
+          {
+            "id": "n4",
+            "pitch": 74,
+            "startTick": 1920,
+            "durationTicks": 240,
+            "velocity": 84,
+            "origin": "source"
+          }
+        ]
+      },
+      "removedNotes": [],
+      "usedContextClipIds": []
+    }
+  ],
+  "warnings": []
+}

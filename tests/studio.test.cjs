@@ -1,0 +1,519 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const P = require("../project.js");
+
+function runtime() {
+  const elements = new Map(),
+    starts = [],
+    stops = [],
+    tasks = new Map(),
+    storage = new Map(),
+    oscillators = [];
+  let task = 0;
+  const element = () => ({
+    _value: "",
+    get value() { return this._value; },
+    set value(value) {
+      this._value = this.type === "range"
+        ? Math.max(this.min === undefined ? 0 : Number(this.min),
+            Math.min(this.max === undefined ? 100 : Number(this.max), Number(value)))
+        : value;
+    },
+    disabled: false,
+    style: {},
+    classList: { add() {}, toggle() {} },
+    getBoundingClientRect() {
+      return { width: 640, left: 0 };
+    },
+    setPointerCapture() {},
+    hasPointerCapture() {
+      return true;
+    },
+    releasePointerCapture() {},
+    children: [],
+    setAttribute() {},
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    remove() {},
+    click() {},
+  });
+  class Audio {
+    constructor() {
+      this.currentTime = 0;
+      this.state = "running";
+    }
+    resume() {
+      return Promise.resolve();
+    }
+    createGain() {
+      return {
+        gain: { value: 0, setValueAtTime() {}, linearRampToValueAtTime() {} },
+        connect() {},
+        disconnect() {},
+      };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 256,
+        connect() {},
+        getFloatTimeDomainData(array) {
+          array.fill(0);
+        },
+      };
+    }
+    createStereoPanner() {
+      return { pan: {}, connect() {}, disconnect() {} };
+    }
+    createOscillator() {
+      const oscillator = {
+        frequency: {},
+        connect() {},
+        disconnect() {},
+        start(time) {
+          starts.push(time);
+        },
+        stop(time) {
+          stops.push(time);
+        },
+      };
+      oscillators.push(oscillator);
+      return oscillator;
+    }
+  }
+  const caps = {
+    ppq: 480,
+    modes: { variation: { preserve: ["none", "pitches", "rhythm", "both"] } },
+    quantizeTicks: [60, 120, 240, 480],
+    models: [{ id: "markov-notes", version: "1.4.0" }],
+  };
+  const context = vm.createContext({
+    StudioProject: P,
+    AudioContext: Audio,
+    AbortController,
+    localStorage: {
+      getItem(key) {
+        return storage.get(key) || null;
+      },
+      setItem(key, value) {
+        storage.set(key, value);
+      },
+    },
+    Option: function (label, value) {
+      return { label, value };
+    },
+    document: {
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, element());
+        return elements.get(id);
+      },
+      createElement: element,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    setTimeout(fn) {
+      tasks.set(++task, fn);
+      return task;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    requestAnimationFrame() {
+      return 1;
+    },
+    cancelAnimationFrame() {},
+    fetch: async () => ({ ok: true, json: async () => caps }),
+  });
+  vm.runInContext(
+    fs.readFileSync(path.join(__dirname, "../studio.js"), "utf8"),
+    context,
+  );
+  return {
+    run: (code) => vm.runInContext(code, context),
+    elements,
+    context,
+    starts,
+    stops,
+    storage,
+    oscillators,
+  };
+}
+test("range inputs preserve negative pan when rendered", () => {
+  const app = runtime();
+  assert.equal(app.run('input("range", -15, "pan", () => {}, -100, 100).value'), -15);
+  assert.equal(app.run('input("range", 15, "pan", () => {}, -100, 100).value'), 15);
+});
+
+test("new UI edits notes, rejects invalid duration and undoes one edit", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  assert.equal(app.run("clip().notes.length"), 1);
+  app.elements.get("note-duration").value = 3000;
+  app.elements.get("note-duration").onchange();
+  assert.equal(app.run("clip().notes[0].durationTicks"), 120);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("clip().notes.length"), 0);
+});
+
+test("sound selection preserves notes, survives save/load and undoes", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const notes = app.run("JSON.stringify(clip().notes)");
+  app.run('setTrackSound(project().tracks[0].id,"square")');
+  assert.equal(app.run("project().tracks[0].wave"), "square");
+  assert.equal(app.run("JSON.stringify(clip().notes)"), notes);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("project().tracks[0].wave"), "sine");
+  app.elements.get("redo").onclick();
+  app.elements.get("save").onclick();
+  app.run('setTrackSound(project().tracks[0].id,"triangle")');
+  app.elements.get("load").onclick();
+  assert.equal(app.run("project().tracks[0].wave"), "square");
+});
+
+test("multi-note duplicate and delete are atomic and undoable", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  app.elements.get("add-note").onclick();
+  app.elements.get("select-all").onclick();
+  assert.equal(app.run("selectionIds().size"), 2);
+  app.elements.get("duplicate-notes").onclick();
+  assert.equal(app.run("clip().notes.length"), 4);
+  assert.equal(app.run("selectionIds().size"), 2);
+  assert.equal(app.run("history.past.length"), 3);
+  app.elements.get("delete-note").onclick();
+  assert.equal(app.run("clip().notes.length"), 2);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("clip().notes.length"), 4);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("clip().notes.length"), 2);
+});
+
+test("group pointer drag moves all selected notes in one history action", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  app.elements.get("add-note").onclick();
+  app.elements.get("select-all").onclick();
+  const b = app.elements
+    .get("piano")
+    .children.flatMap((row) => row.children[1].children)
+    .find((el) => el.className?.startsWith("midi-note"));
+  const e = {
+    button: 0,
+    pointerId: 1,
+    clientX: 10,
+    clientY: 40,
+    target: b,
+    preventDefault() {},
+  };
+  b.onpointerdown(e);
+  b.onpointermove({ ...e, clientX: 50, clientY: 18 });
+  b.onpointerup({ ...e, clientX: 50, clientY: 18 });
+  assert.equal(app.run("clip().notes[0].startTick"), 120);
+  assert.equal(app.run("clip().notes[1].startTick"), 240);
+  assert.equal(app.run("clip().notes[0].pitch"), 73);
+  assert.equal(app.run("clip().notes[1].pitch"), 73);
+  assert.equal(app.run("history.past.length"), 3);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("clip().notes[0].startTick"), 0);
+  assert.equal(app.run("clip().notes[1].startTick"), 120);
+});
+
+test("locks are clip-scoped API options and do not change the project document", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const before = app.run("JSON.stringify(project())");
+  app.elements.get("lock-note").checked = true;
+  app.elements.get("lock-note").onchange();
+  assert.equal(app.run("currentRequest().options.locks.length"), 1);
+  assert.equal(
+    app.run("currentRequest().options.locks[0].clipId"),
+    app.run("selectedClip"),
+  );
+  assert.equal(app.run("JSON.stringify(project())"), before);
+  app.elements.get("clear-locks").onclick();
+  assert.equal(app.run("currentRequest().options.locks.length"), 0);
+});
+
+test("changing a lock makes a pending AI request stale", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  let release;
+  app.context.fetch = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const pending = app.run("generate()");
+  app.elements.get("lock-note").checked = true;
+  app.elements.get("lock-note").onchange();
+  release({ ok: true, json: async () => ({ candidates: [] }) });
+  await pending;
+  assert.match(app.elements.get("status").textContent, /Source changed/);
+  assert.equal(app.run("clip().notes.length"), 1);
+});
+
+test("audition plays the selected waveform and zero volume stays silent", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.run('setTrackSound(project().tracks[0].id,"sawtooth")');
+  await app.run("auditionTrack(project().tracks[0].id)");
+  assert.equal(app.oscillators.length, 1);
+  assert.equal(app.oscillators[0].type, "sawtooth");
+  app.run("edit(p=>{p.tracks[0].volume=0;})");
+  await app.run("auditionTrack(project().tracks[0].id)");
+  assert.equal(app.oscillators.length, 1);
+  assert.match(app.elements.get("status").textContent, /Raise this track/);
+});
+test("new scheduler does not duplicate attacks and skips missed events", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  await app.run("start()");
+  assert.equal(app.starts.length, 1);
+  assert.equal(app.starts[0], 0.05);
+  app.run("schedule()");
+  assert.equal(app.starts.length, 1);
+  app.run("audio.currentTime=1; schedule()");
+  assert.equal(app.starts.length, 1);
+  app.run("stop()");
+  assert.equal(app.stops.at(-1), undefined);
+  assert.equal(app.run("playing"), false);
+});
+test("AI result cannot overwrite a changed clip during request", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  let release;
+  app.context.fetch = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const pending = app.run("generate()");
+  app.elements.get("add-note").onclick();
+  release({ ok: true, json: async () => ({ candidates: [] }) });
+  await pending;
+  assert.equal(app.run("clip().notes.length"), 2);
+  assert.match(app.elements.get("status").textContent, /Source changed/);
+  assert.equal(app.elements.get("generate").disabled, false);
+});
+
+test("load migrates legacy storage and save writes only the v2 key", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  const old = JSON.stringify({
+    version: 1,
+    bpm: 120,
+    style: "balanced",
+    tracks: P.presets.map((t) => ({ name: t.name, muted: false, volume: 0 })),
+    grid: Array.from({ length: 4 }, () => Array(16).fill(1)),
+  });
+  app.storage.set("cs-music-platform-project-v1", old);
+  app.elements.get("load").onclick();
+  app.elements.get("save").onclick();
+  assert.equal(app.storage.get("cs-music-platform-project-v1"), old);
+  const saved = JSON.parse(app.storage.get("cs-music-platform-project-v2"));
+  assert.equal(saved.version, 2);
+  assert.equal(saved.clips.flatMap((c) => c.notes).length, 64);
+  assert.equal(saved.tracks[0].volume, 0);
+});
+
+test("note pointer drag previews without mutation and commits as one undo step", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const b = app.elements
+    .get("piano")
+    .children.flatMap((row) => row.children[1].children)
+    .find((el) => el.className?.startsWith("midi-note"));
+  const event = (x, y) => ({
+    button: 0,
+    pointerId: 1,
+    clientX: x,
+    clientY: y,
+    target: b,
+    preventDefault() {},
+  });
+  b.onpointerdown(event(10, 40));
+  b.onpointermove(event(50, 18));
+  assert.equal(app.run("clip().notes[0].startTick"), 0);
+  assert.equal(app.run("history.past.length"), 1);
+  b.onpointerup(event(50, 18));
+  assert.equal(app.run("clip().notes[0].startTick"), 120);
+  assert.equal(app.run("clip().notes[0].pitch"), 73);
+  assert.equal(app.run("history.past.length"), 2);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("clip().notes[0].startTick"), 0);
+  assert.equal(app.run("clip().notes[0].pitch"), 72);
+});
+
+test("pointer cancellation discards a note move", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const b = app.elements
+    .get("piano")
+    .children.flatMap((row) => row.children[1].children)
+    .find((el) => el.className?.startsWith("midi-note"));
+  const event = {
+    button: 0,
+    pointerId: 1,
+    clientX: 10,
+    clientY: 40,
+    target: b,
+    preventDefault() {},
+  };
+  b.onpointerdown(event);
+  b.onpointermove({ ...event, clientX: 90 });
+  b.onpointercancel();
+  assert.equal(app.run("clip().notes[0].startTick"), 0);
+  assert.equal(app.run("history.past.length"), 1);
+});
+
+test("note overlap rejects the drag without adding history", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  app.elements.get("add-note").onclick();
+  const buttons = app.elements
+    .get("piano")
+    .children.flatMap((row) => row.children[1].children)
+    .filter((el) => el.className?.startsWith("midi-note"));
+  const b = buttons[0],
+    e = {
+      button: 0,
+      pointerId: 1,
+      clientX: 10,
+      clientY: 40,
+      target: b,
+      preventDefault() {},
+    };
+  b.onpointerdown(e);
+  b.onpointermove({ ...e, clientX: 50 });
+  b.onpointerup({ ...e, clientX: 50 });
+  assert.equal(app.run("clip().notes[0].startTick"), 0);
+  assert.equal(app.run("history.past.length"), 2);
+  assert.match(app.elements.get("status").textContent, /overlaps/);
+});
+
+test("note edge resizing preserves pitch and commits one duration edit", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const b = app.elements
+    .get("piano")
+    .children.flatMap((row) => row.children[1].children)
+    .find((el) => el.className?.startsWith("midi-note"));
+  const e = {
+    button: 0,
+    pointerId: 1,
+    clientX: 10,
+    clientY: 40,
+    target: b.children[0],
+    preventDefault() {},
+  };
+  b.onpointerdown(e);
+  b.onpointermove({ ...e, clientX: 90, clientY: 0 });
+  b.onpointerup({ ...e, clientX: 90, clientY: 0 });
+  assert.equal(app.run("clip().notes[0].durationTicks"), 360);
+  assert.equal(app.run("clip().notes[0].pitch"), 72);
+  assert.equal(app.run("history.past.length"), 2);
+});
+
+test("loading a genre preset populates clips and is undoable in one step", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("preset-select").value = "lofi-chill";
+  app.elements.get("load-preset").onclick();
+  assert.equal(app.run("project().bpm"), 84);
+  assert.equal(app.run("project().style"), "ambient");
+  assert.equal(app.elements.get("loop").value, "2bars");
+  assert.ok(app.run("clip().notes.length > 0"));
+  assert.equal(app.run("history.past.length"), 1);
+  app.elements.get("undo").onclick();
+  assert.equal(app.run("project().bpm"), 120);
+  assert.equal(app.run("clip().notes.length"), 0);
+});
+
+test("keyboard shortcuts select, duplicate, transpose, nudge, and delete notes", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("add-note").onclick();
+  const key = (props) =>
+    app.run(
+      `handleKeydown(${JSON.stringify({ target: { tagName: "BODY" }, ...props })})`,
+    );
+  // Select all
+  app.run(
+    'handleKeydown({ key: "a", metaKey: true, target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("selectionIds().size"), 1);
+  // Transpose up +1 semitone, then +1 octave with Shift
+  app.run(
+    'handleKeydown({ key: "ArrowUp", target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("clip().notes[0].pitch"), 73);
+  app.run(
+    'handleKeydown({ key: "ArrowDown", shiftKey: true, target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("clip().notes[0].pitch"), 61);
+  // Nudge right by 1 sixteenth (120 ticks)
+  app.run(
+    'handleKeydown({ key: "ArrowRight", target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("clip().notes[0].startTick"), 120);
+  // Duplicate selected note with Cmd+D
+  app.run(
+    'handleKeydown({ key: "d", metaKey: true, target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("clip().notes.length"), 2);
+  // Delete selected duplicate with Backspace
+  app.run(
+    'handleKeydown({ key: "Backspace", target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("clip().notes.length"), 1);
+  assert.ok(key);
+});
+
+test("Web MIDI output routes scheduled notes and sends All Notes Off on stop", async () => {
+  const app = runtime();
+  const sent = [];
+  const port = {
+    id: "virtual-daw",
+    name: "IAC Driver Bus 1",
+    send(bytes, timestamp) {
+      sent.push({ bytes, timestamp });
+    },
+  };
+  app.context.navigator = {
+    async requestMIDIAccess() {
+      return {
+        outputs: new Map([[port.id, port]]),
+        onstatechange: null,
+      };
+    },
+  };
+  app.context.performance = { now: () => 1000 };
+  await app.run("connect()");
+  await app.run("connectMidi()");
+  assert.equal(app.elements.get("midi-output").value, "virtual-daw");
+  app.elements.get("add-note").onclick();
+  await app.run("start()");
+  // CC 7/10 sent for all 4 tracks + Note On and Note Off for the added note
+  assert.ok(sent.some((m) => (m.bytes[0] & 0xf0) === 0x90 && m.bytes[1] === 72));
+  assert.ok(sent.some((m) => (m.bytes[0] & 0xf0) === 0x80 && m.bytes[1] === 72));
+  app.run("stop()");
+  // All Notes Off (CC 123) sent on stop
+  assert.ok(sent.some((m) => (m.bytes[0] & 0xf0) === 0xb0 && m.bytes[1] === 123));
+});

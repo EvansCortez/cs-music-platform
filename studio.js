@@ -1,0 +1,1397 @@
+"use strict";
+const P = StudioProject,
+  $ = (id) => document.getElementById(id);
+let history = new P.History(P.create()),
+  selectedClip = history.project.clips[0].id,
+  selectedNote = null;
+let candidate = null,
+  sourceRequest = null,
+  capabilities = null,
+  audition = false,
+  generating = false;
+let audio,
+  master,
+  analyser,
+  samples,
+  playing = false,
+  starting = false,
+  generation = 0;
+let timer,
+  frame,
+  anchor = 0,
+  scheduledUntil = 0;
+const voices = new Set(),
+  api = "http://127.0.0.1:8001";
+const v2Key = "cs-music-platform-project-v2",
+  v1Key = "cs-music-platform-project-v1";
+const aiLocks = new Map();
+const selectedNotes = new Set();
+const noteElements = new Map();
+let midiAccess = null,
+  midiOutputId = "";
+function selectionIds() {
+  const valid = new Set(clip()?.notes.map((n) => n.id) || []);
+  const ids = new Set([...selectedNotes].filter((id) => valid.has(id)));
+  if (!ids.size && valid.has(selectedNote)) ids.add(selectedNote);
+  return ids;
+}
+function selectNote(id, additive = false) {
+  if (!additive) selectedNotes.clear();
+  if (additive && selectedNotes.has(id)) selectedNotes.delete(id);
+  else selectedNotes.add(id);
+  selectedNote = selectedNotes.has(id) ? id : [...selectedNotes].at(-1) || null;
+}
+function isLocked(clipId, noteId) {
+  return aiLocks.get(clipId)?.has(noteId) || false;
+}
+const project = () => history.project,
+  clip = () => project().clips.find((c) => c.id === selectedClip);
+const status = (message) => {
+  $("status").textContent = message;
+};
+let activeDrag = null;
+let dragClickUntil = 0;
+
+// Pointer moves preview a validated copy; only release commits the musical edit.
+function bindDrag(element, configure) {
+  const click = element.onclick;
+  let suppressClick = false;
+  element.onclick = (event) => {
+    if (suppressClick) {
+      suppressClick = false;
+      event.preventDefault();
+      return;
+    }
+    click?.(event);
+  };
+  element.onpointerdown = (down) => {
+    if (down.button !== 0 || activeDrag || audition) return;
+    const config = configure(down);
+    if (!config) return;
+    const source = P.copy(project());
+    const startX = down.clientX,
+      startY = down.clientY;
+    let moved = false,
+      valid = true,
+      proposed = source;
+    element.setPointerCapture(down.pointerId);
+    const escape = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish(true);
+      }
+    };
+    const finish = (cancelled) => {
+      document.removeEventListener("keydown", escape);
+      element.onpointermove =
+        element.onpointerup =
+        element.onpointercancel =
+        element.onlostpointercapture =
+          null;
+      if (element.hasPointerCapture(down.pointerId))
+        element.releasePointerCapture(down.pointerId);
+      activeDrag = null;
+      if (!moved) return;
+      dragClickUntil = Date.now() + 200;
+      suppressClick = true;
+      if (cancelled) {
+        render();
+        status("Drag cancelled.");
+        return;
+      }
+      if (!valid) {
+        render();
+        status("Move overlaps existing material. Original kept.");
+        return;
+      }
+      if (JSON.stringify(project()) !== JSON.stringify(source)) {
+        render();
+        status("Session changed during drag. Original kept.");
+        return;
+      }
+      edit((p) => config.apply(p, proposed));
+      status("Edit applied.");
+    };
+    activeDrag = () => finish(true);
+    document.addEventListener("keydown", escape);
+    element.onpointermove = (event) => {
+      if (event.pointerId !== down.pointerId) return;
+      const dx = event.clientX - startX,
+        dy = event.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      if (!moved) {
+        moved = true;
+        stop();
+        config.select();
+      }
+      event.preventDefault();
+      proposed = P.copy(source);
+      config.update(proposed, dx, dy);
+      valid = true;
+      try {
+        P.validate(proposed);
+      } catch {
+        valid = false;
+      }
+      config.preview(proposed);
+      element.classList.toggle("drag-invalid", !valid);
+      element.classList.add("dragging");
+    };
+    element.onpointerup = (event) => {
+      if (event.pointerId === down.pointerId) finish(false);
+    };
+    element.onpointercancel = element.onlostpointercapture = () => finish(true);
+  };
+}
+function edit(fn) {
+  if (activeDrag) activeDrag();
+  try {
+    stop();
+    audition = false;
+    history.edit(fn);
+    render();
+  } catch (e) {
+    status(e.message);
+    render();
+  }
+}
+function button(label, action, title = label) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.title = title;
+  b.setAttribute("aria-label", title);
+  b.onclick = action;
+  return b;
+}
+function input(type, value, label, change, min, max) {
+  const el = document.createElement("input");
+  el.type = type;
+  el.setAttribute("aria-label", label);
+  el.title = label;
+  if (min !== undefined) el.min = min;
+  if (max !== undefined) el.max = max;
+  el.value = value;
+  el.onchange = () => change(type === "text" ? el.value : Number(el.value));
+  return el;
+}
+function render() {
+  const p = project();
+  if (!clip()) selectedClip = p.clips[0]?.id;
+  for (const [key, value] of [
+    ["project-name", p.name],
+    ["bpm", p.bpm],
+    ["tonic", p.key.tonic],
+    ["scale", p.key.scale],
+    ["style", p.style],
+  ])
+    $(key).value = value;
+  $("undo").disabled = !history.past.length;
+  $("redo").disabled = !history.future.length;
+  $("loop").value =
+    p.loop.endTick - p.loop.startTick === P.BAR
+      ? "bar"
+      : p.loop.endTick - p.loop.startTick === 2 * P.BAR
+        ? "2bars"
+        : "song";
+  $("arrangement").replaceChildren();
+  const ruler = document.createElement("div");
+  ruler.className = "arrange-row ruler";
+  const label = document.createElement("span");
+  label.textContent = "TRACKS";
+  ruler.append(label);
+  for (let b = 1; b <= 8; b++) {
+    const mark = document.createElement("span");
+    mark.textContent = b;
+    ruler.append(mark);
+  }
+  $("arrangement").append(ruler);
+  p.tracks.forEach((t) => {
+    const row = document.createElement("div");
+    row.className = "arrange-row";
+    const head = document.createElement("div");
+    head.className = "track-header";
+    head.style.borderLeftColor = t.color;
+    const name = input("text", t.name, `${t.name} name`, (v) =>
+      edit((p) => {
+        p.tracks.find((x) => x.id === t.id).name = v;
+      }),
+    );
+    name.maxLength = 64;
+    const controls = document.createElement("div");
+    controls.className = "track-controls";
+    for (const [symbol, key] of [
+      ["M", "muted"],
+      ["S", "solo"],
+    ]) {
+      const b = button(
+        symbol,
+        () =>
+          edit((p) => {
+            const x = p.tracks.find((x) => x.id === t.id);
+            x[key] = !x[key];
+          }),
+        `${key} ${t.name}`,
+      );
+      b.setAttribute("aria-pressed", String(t[key]));
+      controls.append(b);
+    }
+    controls.append(
+      input(
+        "range",
+        t.volume * 100,
+        `${t.name} volume`,
+        (v) =>
+          edit((p) => {
+            p.tracks.find((x) => x.id === t.id).volume = v / 100;
+          }),
+        0,
+        100,
+      ),
+      input(
+        "range",
+        t.pan * 100,
+        `${t.name} pan`,
+        (v) =>
+          edit((p) => {
+            p.tracks.find((x) => x.id === t.id).pan = v / 100;
+          }),
+        -100,
+        100,
+      ),
+    );
+    const sounds = document.createElement("div");
+    sounds.className = "track-sounds";
+    const sound = document.createElement("select");
+    sound.setAttribute("aria-label", `${t.name} sound`);
+    sound.title = "Synth sound";
+    sound.append(
+      new Option("Sine - soft", "sine"),
+      new Option("Triangle - mellow", "triangle"),
+      new Option("Saw - bright", "sawtooth"),
+      new Option("Square - hollow", "square"),
+    );
+    sound.value = t.wave;
+    sound.onchange = () => setTrackSound(t.id, sound.value);
+    sounds.append(
+      sound,
+      button("Hear", () => auditionTrack(t.id), `Audition ${t.name} sound`),
+      button("MIDI", () => exportTrackStem(t.id), `Export ${t.name} MIDI stem`),
+    );
+    head.append(name, sounds, controls);
+    row.append(head);
+    const lane = document.createElement("div");
+    lane.className = "lane";
+    lane.ondblclick = (e) => {
+      if (e.target !== lane) return;
+      const bar = Math.max(
+        0,
+        Math.min(
+          7,
+          Math.floor(
+            ((e.clientX - lane.getBoundingClientRect().left) /
+              lane.clientWidth) *
+              8,
+          ),
+        ),
+      );
+      const id = P.id();
+      edit((p) =>
+        p.clips.push({
+          id,
+          trackId: t.id,
+          name: t.name,
+          startTick: bar * P.BAR,
+          lengthTicks: P.BAR,
+          notes: [],
+        }),
+      );
+      if (project().clips.some((c) => c.id === id)) {
+        selectedClip = id;
+        selectedNote = null;
+        selectedNotes.clear();
+        render();
+      }
+    };
+    p.clips
+      .filter((c) => c.trackId === t.id)
+      .forEach((c) => {
+        const b = button(
+          c.name,
+          () => {
+            stop();
+            selectedClip = c.id;
+            selectedNote = null;
+            selectedNotes.clear();
+            candidate = null;
+            audition = false;
+            render();
+          },
+          `Edit ${c.name} at bar ${c.startTick / P.BAR + 1}`,
+        );
+        b.className = "clip" + (c.id === selectedClip ? " selected" : "");
+        b.style.left = `${(c.startTick / p.lengthTicks) * 100}%`;
+        b.style.width = `${(c.lengthTicks / p.lengthTicks) * 100}%`;
+        b.style.background = t.color;
+        const count = document.createElement("small");
+        count.textContent = `${c.notes.length} notes`;
+        b.append(count);
+        const handle = document.createElement("span");
+        handle.className = "resize-handle";
+        handle.title = "Resize clip";
+        handle.setAttribute("aria-hidden", "true");
+        b.append(handle);
+        bindDrag(b, (event) => {
+          const resize = event.target === handle;
+          const width = lane.getBoundingClientRect().width;
+          const find = (p) => p.clips.find((x) => x.id === c.id);
+          return {
+            select() {
+              selectedClip = c.id;
+              selectedNote = null;
+              selectedNotes.clear();
+              candidate = null;
+            },
+            update(p, dx) {
+              Object.assign(
+                find(p),
+                P.clipGesture(
+                  c,
+                  p.lengthTicks,
+                  (dx / width) * p.lengthTicks,
+                  resize,
+                ),
+              );
+            },
+            preview(p) {
+              const next = find(p);
+              b.style.left = `${(next.startTick / p.lengthTicks) * 100}%`;
+              b.style.width = `${(next.lengthTicks / p.lengthTicks) * 100}%`;
+            },
+            apply(p, next) {
+              Object.assign(find(p), find(next));
+            },
+          };
+        });
+        lane.append(b);
+      });
+    row.append(lane);
+    $("arrangement").append(row);
+  });
+  const c = clip();
+  $("editor-controls").hidden = !c;
+  $("piano").replaceChildren();
+  noteElements.clear();
+  if (c) {
+    $("clip-title").textContent = c.name;
+    $("clip-start").value = c.startTick / P.BAR + 1;
+    $("clip-length").value = c.lengthTicks / P.BAR;
+    $("clip-start").max = 9 - c.lengthTicks / P.BAR;
+    $("clip-length").max = 8 - c.startTick / P.BAR;
+    const notes = audition && candidate ? candidate.clip.notes : c.notes,
+      pitches = notes.map((n) => n.pitch);
+    const low = Math.max(0, Math.min(48, ...pitches) - 2),
+      high = Math.min(127, Math.max(72, ...pitches) + 2);
+    const laneWidth = Math.max(640, (c.lengthTicks / 120) * 32);
+    const stepPx = laneWidth / (c.lengthTicks / 120);
+    $("piano").style.width = `${laneWidth + 52}px`;
+    $("piano").style.setProperty?.("--step-px", `${stepPx}px`);
+    for (let pitch = high; pitch >= low; pitch--) {
+      const row = document.createElement("div");
+      row.className = "piano-row";
+      const key = button(
+        noteName(pitch),
+        () => previewPitch(pitch),
+        `Audition ${noteName(pitch)}`,
+      );
+      key.className = "key";
+      row.append(key);
+      const lane = document.createElement("div");
+      lane.className = "note-lane";
+      lane.onclick = (e) => {
+        if (audition || e.target !== lane || Date.now() < dragClickUntil)
+          return;
+        const rawStart =
+          Math.floor(
+            (((e.clientX - lane.getBoundingClientRect().left) /
+              lane.clientWidth) *
+              c.lengthTicks) /
+              120,
+          ) * 120;
+        const start = Math.max(0, Math.min(c.lengthTicks - 120, rawStart));
+        const id = P.id();
+        edit((p) =>
+          p.clips
+            .find((x) => x.id === c.id)
+            .notes.push({
+              id,
+              pitch,
+              startTick: start,
+              durationTicks: Math.min(120, c.lengthTicks - start),
+              velocity: 100,
+            }),
+        );
+        if (clip()?.notes.some((n) => n.id === id)) {
+          selectNote(id);
+          render();
+        }
+      };
+      notes
+        .filter((n) => n.pitch === pitch)
+        .forEach((n) => {
+          const b = button(
+            "",
+            (event) => {
+              selectNote(n.id, Boolean(event?.shiftKey));
+              render();
+            },
+            `${noteName(pitch)}, tick ${n.startTick}, velocity ${n.velocity}`,
+          );
+          b.className =
+            "midi-note" +
+            (selectionIds().has(n.id) ? " selected" : "") +
+            (isLocked(c.id, n.id) ? " ai-locked" : "");
+          b.setAttribute("aria-pressed", String(selectionIds().has(n.id)));
+          if (isLocked(c.id, n.id)) {
+            b.textContent = "L";
+            b.setAttribute(
+              "aria-label",
+              `${noteName(pitch)}, tick ${n.startTick}, velocity ${n.velocity}, AI locked`,
+            );
+            b.title = "Protected from AI changes";
+          }
+          b.style.left = `${(n.startTick / c.lengthTicks) * 100}%`;
+          b.style.width = `${(n.durationTicks / c.lengthTicks) * 100}%`;
+          b.style.opacity = 0.45 + (n.velocity / 127) * 0.55;
+          const handle = document.createElement("span");
+          handle.className = "resize-handle";
+          handle.title = "Resize note";
+          handle.setAttribute("aria-hidden", "true");
+          b.append(handle);
+          bindDrag(b, (event) => {
+            const resize = event.target === handle;
+            const ids =
+              !resize && selectionIds().has(n.id)
+                ? selectionIds()
+                : new Set([n.id]);
+            const originals = c.notes.filter((note) => ids.has(note.id));
+            const width = lane.getBoundingClientRect().width;
+            const find = (p) =>
+              p.clips
+                .find((x) => x.id === c.id)
+                .notes.find((x) => x.id === n.id);
+            return {
+              select() {
+                selectedNote = n.id;
+                selectedNotes.clear();
+                ids.forEach((id) => selectedNotes.add(id));
+              },
+              update(p, dx, dy) {
+                if (resize)
+                  Object.assign(
+                    find(p),
+                    P.noteGesture(
+                      n,
+                      c.lengthTicks,
+                      (dx / width) * c.lengthTicks,
+                      0,
+                      true,
+                    ),
+                  );
+                else {
+                  const moved = P.moveNotes(
+                    originals,
+                    c.lengthTicks,
+                    (dx / width) * c.lengthTicks,
+                    -dy / 22,
+                  );
+                  const target = p.clips.find((x) => x.id === c.id);
+                  moved.forEach((note) =>
+                    Object.assign(
+                      target.notes.find((x) => x.id === note.id),
+                      note,
+                    ),
+                  );
+                }
+              },
+              preview(p) {
+                for (const original of originals) {
+                  const next = p.clips
+                    .find((x) => x.id === c.id)
+                    .notes.find((x) => x.id === original.id);
+                  const element = noteElements.get(original.id);
+                  if (!element) continue;
+                  element.style.left = `${(next.startTick / c.lengthTicks) * 100}%`;
+                  element.style.width = `${(next.durationTicks / c.lengthTicks) * 100}%`;
+                  element.style.transform = `translateY(${(original.pitch - next.pitch) * 22}px)`;
+                }
+              },
+              apply(p, next) {
+                const target = p.clips.find((x) => x.id === c.id);
+                next.clips
+                  .find((x) => x.id === c.id)
+                  .notes.filter((note) => ids.has(note.id))
+                  .forEach((note) =>
+                    Object.assign(
+                      target.notes.find((x) => x.id === note.id),
+                      note,
+                    ),
+                  );
+              },
+            };
+          });
+          lane.append(b);
+          noteElements.set(n.id, b);
+        });
+      row.append(lane);
+      $("piano").append(row);
+    }
+  }
+  noteFields();
+  $("candidate-actions").hidden = !candidate;
+  $("audition").textContent = audition ? "Hear Original" : "Hear Variation";
+  $("generate").disabled = generating || !capabilities?.modes?.variation || !c;
+  $("duplicate").disabled = !c;
+  $("delete-clip").disabled = !c;
+  $("add-note").disabled = !c || audition;
+}
+function noteName(p) {
+  return (
+    ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][p % 12] +
+    (Math.floor(p / 12) - 1)
+  );
+}
+function setTrackSound(trackId, wave) {
+  edit((p) => {
+    p.tracks.find((t) => t.id === trackId).wave = wave;
+  });
+}
+async function auditionTrack(trackId) {
+  stop();
+  const token = generation;
+  const track = project().tracks.find((t) => t.id === trackId);
+  if (!track) return;
+  if (!track.volume) {
+    status("Raise this track's volume to audition its sound.");
+    return;
+  }
+  try {
+    ensureAudio();
+    await audio.resume();
+    if (generation !== token) return;
+    const notes = project()
+      .clips.filter((c) => c.trackId === trackId)
+      .flatMap((c) => c.notes);
+    const pitch = notes[0]?.pitch ?? track.pitch;
+    voice(track, { pitch, velocity: 100 }, audio.currentTime, 0.6);
+    const end = audio.currentTime + 0.65;
+    const draw = () => {
+      if (generation !== token) return;
+      updateMeter();
+      if (audio.currentTime < end) frame = requestAnimationFrame(draw);
+      else {
+        $("meter").value = 0;
+        $("level").textContent = "Silence";
+      }
+    };
+    draw();
+    status(`Auditioning ${track.name}: ${noteName(pitch)}.`);
+  } catch {
+    status("Audio could not start. Try auditioning again.");
+  }
+}
+function noteFields() {
+  const n = clip()?.notes.find((n) => n.id === selectedNote);
+  $("note-fields").disabled = !n || audition;
+  const ids = selectionIds();
+  $("selection-count").textContent = `${ids.size} selected`;
+  $("delete-note").textContent = ids.size > 1 ? "Delete Notes" : "Delete Note";
+  $("duplicate-notes").disabled = !ids.size || audition;
+  $("select-all").disabled = !clip()?.notes.length || audition;
+  $("lock-note").checked = Boolean(n && isLocked(selectedClip, n.id));
+  const count =
+    clip()?.notes.filter((note) => isLocked(selectedClip, note.id)).length || 0;
+  $("lock-count").textContent = `${count} protected`;
+  $("clear-locks").disabled = !count || audition;
+  if (n)
+    for (const [el, key] of [
+      ["note-pitch", "pitch"],
+      ["note-start", "startTick"],
+      ["note-duration", "durationTicks"],
+      ["note-velocity", "velocity"],
+    ])
+      $(el).value = n[key];
+}
+function aiOptions() {
+  return {
+    amount: Number($("amount").value) / 100,
+    preserve: $("preserve").value,
+    quantizeTicks: Number($("quantize").value),
+    locks: (clip()?.notes || [])
+      .filter((n) => isLocked(selectedClip, n.id))
+      .map((n) => ({ clipId: selectedClip, noteId: n.id }))
+      .sort((a, b) => a.noteId.localeCompare(b.noteId)),
+  };
+}
+const currentRequest = () => P.request(project(), selectedClip, aiOptions());
+async function jsonFetch(path, options = {}) {
+  const controller = new AbortController(),
+    timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(api + path, {
+      ...options,
+      signal: controller.signal,
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      throw new Error("Invalid JSON response.");
+    }
+    if (!res.ok)
+      throw new Error(
+        Array.isArray(data?.detail)
+          ? data.detail.map((e) => e.msg).join("; ")
+          : data?.detail || `HTTP ${res.status}`,
+      );
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function connect() {
+  try {
+    const caps = await jsonFetch("/v2/capabilities");
+    if (caps.ppq !== 480 || !caps.modes?.variation)
+      throw new Error("Incompatible service.");
+    const wasOffline = !capabilities;
+    capabilities = caps;
+    $("preserve").replaceChildren(
+      ...caps.modes.variation.preserve.map(
+        (v) =>
+          new Option(
+            {
+              none: "Free",
+              pitches: "Rhythm",
+              rhythm: "Melody",
+              both: "Dynamics",
+            }[v] || v,
+            v,
+          ),
+      ),
+    );
+    $("quantize").replaceChildren(
+      ...caps.quantizeTicks.map((v) => new Option(`${v} ticks`, v)),
+    );
+    $("quantize").value = "120";
+    $("preserve").disabled = false;
+    $("quantize").disabled = false;
+    $("backend-status").textContent = caps.models
+      .map((m) => `${m.id} ${m.version}`)
+      .join(", ");
+    render();
+    if (wasOffline && $("status").textContent?.startsWith("AI offline"))
+      status("AI connected.");
+  } catch (e) {
+    capabilities = null;
+    $("backend-status").textContent = "Offline";
+    render();
+    status("AI offline. Editing, saving and export remain available.");
+  }
+}
+async function generate() {
+  if ($("generate").disabled) return;
+  const request = currentRequest(),
+    snapshot = JSON.stringify(request);
+  generating = true;
+  $("generate").disabled = true;
+  status("Generating variation...");
+  try {
+    const result = await jsonFetch("/v2/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    if (JSON.stringify(currentRequest()) !== snapshot)
+      throw new Error("Source changed. Generate again.");
+    const next = result.candidates?.[0];
+    P.accept(new P.History(project()), next, request, currentRequest());
+    stop();
+    candidate = next;
+    sourceRequest = request;
+    audition = false;
+    render();
+    status(
+      `Preview ready. Seed ${result.seed}. ${result.warnings?.join(" ") || ""}`,
+    );
+  } catch (e) {
+    status(e.name === "AbortError" ? "AI request timed out." : e.message);
+  } finally {
+    generating = false;
+    $("generate").disabled = !capabilities || !clip();
+  }
+}
+function ensureAudio() {
+  if (audio) return;
+  audio = new AudioContext();
+  master = audio.createGain();
+  master.gain.value = 0.5;
+  analyser = audio.createAnalyser();
+  analyser.fftSize = 256;
+  samples = new Float32Array(256);
+  master.connect(analyser);
+  analyser.connect(audio.destination);
+}
+function trackChannel(trackId) {
+  const index = project().tracks.findIndex((t) => t.id === trackId);
+  if (index < 0) return 0;
+  return index >= 9 ? index + 1 : index;
+}
+function activeMidiOutput() {
+  if (!midiAccess || !midiOutputId) return null;
+  return midiAccess.outputs?.get?.(midiOutputId) || null;
+}
+function sendMidiNote(t, n, time, duration) {
+  const out = activeMidiOutput();
+  if (!out || !t.volume) return;
+  const ch = trackChannel(t.id) & 15;
+  const nowPerf = globalThis.performance?.now?.() ?? Date.now();
+  const offsetMs = audio ? Math.max(0, (time - audio.currentTime) * 1000) : 0;
+  const onAt = nowPerf + offsetMs;
+  const offAt = onAt + Math.max(20, duration * 1000);
+  const vel = Math.max(1, Math.min(127, Math.round(n.velocity * t.volume)));
+  try {
+    out.send([0x90 | ch, n.pitch & 127, vel], onAt);
+    out.send([0x80 | ch, n.pitch & 127, 0], offAt);
+  } catch {
+    // Ignore transient disconnected port errors; onstatechange updates selection.
+  }
+}
+function sendMidiControls() {
+  const out = activeMidiOutput();
+  if (!out) return;
+  project().tracks.forEach((t) => {
+    const ch = trackChannel(t.id) & 15;
+    try {
+      out.send([0xb0 | ch, 7, Math.round(t.volume * 127)]);
+      out.send([0xb0 | ch, 10, Math.round((t.pan + 1) * 63.5)]);
+    } catch {
+      // Ignore transient MIDI port errors.
+    }
+  });
+}
+function allMidiNotesOff() {
+  const out = activeMidiOutput();
+  if (!out) return;
+  project().tracks.forEach((t) => {
+    const ch = trackChannel(t.id) & 15;
+    try {
+      out.send([0xb0 | ch, 123, 0]);
+    } catch {
+      // Ignore transient MIDI port errors.
+    }
+  });
+}
+function refreshMidiOutputs() {
+  const select = $("midi-output");
+  if (!select) return;
+  const outputs = midiAccess ? Array.from(midiAccess.outputs.values()) : [];
+  select.replaceChildren(
+    new Option("Web Audio only", ""),
+    ...outputs.map((port) => new Option(port.name || port.id, port.id)),
+  );
+  if (midiOutputId && !outputs.some((p) => p.id === midiOutputId))
+    midiOutputId = "";
+  select.value = midiOutputId;
+  select.disabled = !midiAccess;
+  $("midi-connect").setAttribute("aria-pressed", String(Boolean(midiAccess)));
+}
+async function connectMidi() {
+  if (!globalThis.navigator?.requestMIDIAccess) {
+    status("Web MIDI is not supported in this browser.");
+    return;
+  }
+  try {
+    midiAccess = await globalThis.navigator.requestMIDIAccess();
+    midiAccess.onstatechange = refreshMidiOutputs;
+    refreshMidiOutputs();
+    const count = midiAccess.outputs.size;
+    if (count) {
+      const first = midiAccess.outputs.values().next().value;
+      if (!midiOutputId && first) {
+        midiOutputId = first.id;
+        $("midi-output").value = midiOutputId;
+      }
+      status(
+        `Web MIDI ready (${count} output${count === 1 ? "" : "s"} available).`,
+      );
+    } else {
+      status("Web MIDI connected, but no MIDI output devices were found.");
+    }
+  } catch {
+    status("Web MIDI access was denied or unavailable.");
+  }
+}
+function voice(t, n, time, duration) {
+  if (!t.volume) return;
+  sendMidiNote(t, n, time, duration);
+  const osc = audio.createOscillator(),
+    gain = audio.createGain(),
+    pan = audio.createStereoPanner(),
+    end = time + Math.max(0.02, duration),
+    peak = ((t.volume * n.velocity) / 127) * 0.25;
+  osc.type = t.wave;
+  osc.frequency.value = 440 * 2 ** ((n.pitch - 69) / 12);
+  pan.pan.value = t.pan;
+  gain.gain.setValueAtTime(0, time);
+  gain.gain.linearRampToValueAtTime(peak, time + 0.005);
+  gain.gain.setValueAtTime(peak * 0.8, Math.max(time + 0.005, end - 0.015));
+  gain.gain.linearRampToValueAtTime(0, end);
+  osc.connect(gain);
+  gain.connect(pan);
+  pan.connect(master);
+  osc.start(time);
+  osc.stop(end);
+  voices.add(osc);
+  osc.onended = () => {
+    voices.delete(osc);
+    osc.disconnect();
+    gain.disconnect();
+    pan.disconnect();
+  };
+}
+async function previewPitch(pitch) {
+  try {
+    ensureAudio();
+    await audio.resume();
+    voice(
+      project().tracks.find((t) => t.id === clip()?.trackId) ||
+        project().tracks[0],
+      { pitch, velocity: 90 },
+      audio.currentTime,
+      0.2,
+    );
+  } catch (e) {
+    status(e.message);
+  }
+}
+function events() {
+  const p = project(),
+    solo = p.tracks.some((t) => t.solo);
+  return p.clips.flatMap((c) => {
+    const t = p.tracks.find((t) => t.id === c.trackId);
+    if (t.muted || (solo && !t.solo)) return [];
+    return (
+      audition && candidate?.sourceClipId === c.id
+        ? candidate.clip.notes
+        : c.notes
+    ).map((n) => ({ track: t, note: n, tick: c.startTick + n.startTick }));
+  });
+}
+function schedule() {
+  if (!playing) return;
+  const p = project(),
+    seconds = 60 / p.bpm / 480,
+    span = p.loop.endTick - p.loop.startTick;
+  const now = Math.max(0, (audio.currentTime - anchor) / seconds),
+    until = now + 0.1 / seconds,
+    from = Math.max(scheduledUntil, now),
+    notes = events();
+  for (
+    let cycle = Math.floor(from / span);
+    cycle <= Math.floor(until / span);
+    cycle++
+  )
+    for (const e of notes) {
+      if (e.tick < p.loop.startTick || e.tick >= p.loop.endTick) continue;
+      const tick = cycle * span + e.tick - p.loop.startTick;
+      if (tick >= from && tick < until)
+        voice(
+          e.track,
+          e.note,
+          anchor + tick * seconds,
+          Math.min(e.note.durationTicks, p.loop.endTick - e.tick) * seconds,
+        );
+    }
+  scheduledUntil = until;
+  timer = setTimeout(schedule, 25);
+}
+function animate() {
+  if (!playing) return;
+  const p = project(),
+    cursor =
+      p.loop.startTick +
+      (Math.max(0, (audio.currentTime - anchor) * p.bpm * 8) %
+        (p.loop.endTick - p.loop.startTick));
+  $("position").textContent =
+    `${Math.floor(cursor / P.BAR) + 1}.${Math.floor((cursor % P.BAR) / 480) + 1}.${Math.floor((cursor % 480) / 120) + 1}`;
+  $("playhead").style.left =
+    `calc(240px + (100% - 240px) * ${cursor / p.lengthTicks})`;
+  updateMeter();
+  frame = requestAnimationFrame(animate);
+}
+function updateMeter() {
+  analyser.getFloatTimeDomainData(samples);
+  const peak = samples.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  $("meter").value = Math.min(1, peak);
+  $("level").textContent = peak
+    ? `${(20 * Math.log10(peak)).toFixed(1)} dBFS`
+    : "Silence";
+}
+async function start() {
+  if (playing || starting) {
+    stop();
+    return;
+  }
+  starting = true;
+  const token = ++generation;
+  try {
+    ensureAudio();
+    await audio.resume();
+    if (token !== generation) return;
+    starting = false;
+    playing = true;
+    anchor = audio.currentTime + 0.05;
+    scheduledUntil = 0;
+    sendMidiControls();
+    $("play").textContent = "Stop";
+    schedule();
+    animate();
+  } catch (e) {
+    stop();
+    status("Audio could not start.");
+  }
+}
+function stop() {
+  generation++;
+  starting = false;
+  playing = false;
+  clearTimeout(timer);
+  cancelAnimationFrame(frame);
+  voices.forEach((v) => v.stop());
+  voices.clear();
+  allMidiNotesOff();
+  $("play").textContent = "Play";
+  $("position").textContent = "1.1.1";
+  $("playhead").style.left = "240px";
+  $("meter").value = 0;
+  $("level").textContent = "Silence";
+}
+function download(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type })),
+    a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+$("play").onclick = start;
+$("undo").onclick = () => {
+  stop();
+  audition = false;
+  history.undo();
+  render();
+};
+$("redo").onclick = () => {
+  stop();
+  audition = false;
+  history.redo();
+  render();
+};
+$("project-name").onchange = () =>
+  edit((p) => {
+    p.name = $("project-name").value;
+  });
+$("bpm").onchange = () =>
+  edit((p) => {
+    p.bpm = Number($("bpm").value);
+  });
+for (const key of ["tonic", "scale"])
+  $(key).onchange = () =>
+    edit((p) => {
+      p.key[key] = $(key).value;
+    });
+$("style").onchange = () =>
+  edit((p) => {
+    p.style = $("style").value;
+  });
+$("loop").onchange = () =>
+  edit((p) => {
+    const mode = $("loop").value;
+    p.loop = {
+      startTick: 0,
+      endTick:
+        mode === "bar" ? P.BAR : mode === "2bars" ? 2 * P.BAR : p.lengthTicks,
+    };
+  });
+$("save").onclick = () => {
+  try {
+    localStorage.setItem(v2Key, JSON.stringify(project()));
+    status("Session saved.");
+  } catch (e) {
+    status("Could not save: browser storage unavailable.");
+  }
+};
+function loadData(data) {
+  const next = P.migrate(data);
+  aiLocks.clear();
+  stop();
+  history = new P.History(next);
+  selectedClip = next.clips[0]?.id;
+  selectedNote = null;
+  candidate = null;
+  selectedNotes.clear();
+  audition = false;
+  render();
+}
+$("load").onclick = () => {
+  try {
+    const saved = localStorage.getItem(v2Key) || localStorage.getItem(v1Key);
+    if (!saved) throw new Error("No saved session.");
+    loadData(JSON.parse(saved));
+    status("Session loaded. Legacy save preserved.");
+  } catch (e) {
+    status(e.message);
+  }
+};
+function exportTrackStem(trackId) {
+  try {
+    const stem = P.midiStems(project()).find((s) => s.trackId === trackId);
+    if (!stem) throw new Error("Track not found.");
+    download(stem.bytes, stem.filename, "audio/midi");
+    status(`Exported MIDI stem: ${stem.filename}.`);
+  } catch (e) {
+    status(e.message);
+  }
+}
+function loadPreset(presetId) {
+  const preset = P.patternLibrary.find((item) => item.id === presetId);
+  if (!preset) {
+    status("Unknown pattern preset.");
+    return;
+  }
+  aiLocks.clear();
+  candidate = null;
+  sourceRequest = null;
+  selectedNote = null;
+  selectedNotes.clear();
+  edit((p) => P.applyPreset(p, presetId));
+  selectedClip = project().clips[0]?.id || null;
+  render();
+  status(`Loaded preset: ${preset.name}. Undo restores previous session.`);
+}
+$("export-midi").onclick = () => {
+  try {
+    download(P.midi(project()), "session.mid", "audio/midi");
+    status("All tracks exported as MIDI.");
+  } catch (e) {
+    status(e.message);
+  }
+};
+$("export-stems").onclick = () => {
+  try {
+    const stems = P.midiStems(project());
+    stems.forEach((stem) => download(stem.bytes, stem.filename, "audio/midi"));
+    status(`Exported ${stems.length} individual MIDI stems.`);
+  } catch (e) {
+    status(e.message);
+  }
+};
+$("midi-connect").onclick = connectMidi;
+$("midi-output").onchange = () => {
+  midiOutputId = $("midi-output").value;
+  const out = activeMidiOutput();
+  status(out ? `MIDI output: ${out.name || out.id}.` : "MIDI output disabled.");
+};
+$("load-preset").onclick = () => loadPreset($("preset-select").value);
+$("export-project").onclick = () =>
+  download(
+    JSON.stringify(project(), null, 2),
+    "session.json",
+    "application/json",
+  );
+$("import-project").onchange = async (e) => {
+  try {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 2097152) throw new Error("Project exceeds 2 MiB.");
+    loadData(JSON.parse(await file.text()));
+    status("Project imported.");
+  } catch (e) {
+    status(e.message);
+  } finally {
+    e.target.value = "";
+  }
+};
+$("clip-start").onchange = () => {
+  const c = clip();
+  if (c)
+    edit((p) => {
+      p.clips.find((x) => x.id === c.id).startTick =
+        (Number($("clip-start").value) - 1) * P.BAR;
+    });
+};
+$("clip-length").onchange = () => {
+  const c = clip();
+  if (c)
+    edit((p) => {
+      p.clips.find((x) => x.id === c.id).lengthTicks =
+        Number($("clip-length").value) * P.BAR;
+    });
+};
+$("duplicate").onclick = () => {
+  const c = clip();
+  if (c)
+    edit((p) => {
+      const next = P.copy(c);
+      next.id = P.id();
+      next.startTick += c.lengthTicks;
+      next.notes.forEach((n) => {
+        n.id = P.id();
+      });
+      p.clips.push(next);
+    });
+};
+$("delete-clip").onclick = () => {
+  const c = clip();
+  if (c) {
+    aiLocks.delete(c.id);
+    if (candidate?.sourceClipId === c.id) {
+      candidate = null;
+      sourceRequest = null;
+    }
+    selectedNote = null;
+    selectedNotes.clear();
+    edit((p) => {
+      p.clips = p.clips.filter((x) => x.id !== c.id);
+    });
+  }
+};
+for (const [el, key] of [
+  ["note-pitch", "pitch"],
+  ["note-start", "startTick"],
+  ["note-duration", "durationTicks"],
+  ["note-velocity", "velocity"],
+])
+  $(el).onchange = () => {
+    const c = clip();
+    if (c)
+      edit((p) => {
+        p.clips
+          .find((x) => x.id === c.id)
+          .notes.find((n) => n.id === selectedNote)[key] = Number($(el).value);
+      });
+  };
+$("delete-note").onclick = () => {
+  const c = clip();
+  const ids = selectionIds();
+  if (c)
+    edit((p) => {
+      const target = p.clips.find((x) => x.id === c.id);
+      target.notes = target.notes.filter((n) => !ids.has(n.id));
+    });
+};
+$("add-note").onclick = () => {
+  const c = clip();
+  if (!c) return;
+  const pitch = project().tracks.find((t) => t.id === c.trackId).pitch;
+  let start = 0;
+  while (
+    start < c.lengthTicks &&
+    c.notes.some(
+      (n) =>
+        n.pitch === pitch &&
+        n.startTick < start + 120 &&
+        start < n.startTick + n.durationTicks,
+    )
+  )
+    start += 120;
+  if (start >= c.lengthTicks) {
+    status("No free space for another note at this pitch.");
+    return;
+  }
+  const id = P.id();
+  edit((p) =>
+    p.clips
+      .find((x) => x.id === c.id)
+      .notes.push({
+        id,
+        pitch,
+        startTick: start,
+        durationTicks: Math.min(120, c.lengthTicks - start),
+        velocity: 100,
+      }),
+  );
+  selectNote(id);
+  render();
+};
+$("select-all").onclick = () => {
+  selectedNotes.clear();
+  clip()?.notes.forEach((n) => selectedNotes.add(n.id));
+  selectedNote = [...selectedNotes][0] || null;
+  render();
+};
+$("duplicate-notes").onclick = () => {
+  const c = clip(),
+    ids = selectionIds();
+  if (!c || !ids.size) return;
+  const notes = c.notes.filter((n) => ids.has(n.id));
+  const start = Math.min(...notes.map((n) => n.startTick));
+  const end = Math.max(...notes.map((n) => n.startTick + n.durationTicks));
+  const offset = Math.ceil((end - start) / 120) * 120;
+  const copies = notes.map((n) => ({
+    ...n,
+    id: P.id(),
+    startTick: n.startTick + offset,
+  }));
+  edit((p) => p.clips.find((x) => x.id === c.id).notes.push(...copies));
+  if (copies.every((n) => clip()?.notes.some((x) => x.id === n.id))) {
+    selectedNotes.clear();
+    copies.forEach((n) => selectedNotes.add(n.id));
+    selectedNote = copies[0].id;
+    render();
+  }
+};
+$("connect").onclick = connect;
+$("lock-note").onchange = () => {
+  if (!clip()?.notes.some((n) => n.id === selectedNote) || audition) return;
+  stop();
+  const locks = aiLocks.get(selectedClip) || new Set();
+  if ($("lock-note").checked) locks.add(selectedNote);
+  else locks.delete(selectedNote);
+  aiLocks.set(selectedClip, locks);
+  render();
+  status(locks.has(selectedNote) ? "Note protected." : "Note unprotected.");
+};
+$("clear-locks").onclick = () => {
+  stop();
+  aiLocks.delete(selectedClip);
+  render();
+  status("Clip locks cleared.");
+};
+$("generate").onclick = generate;
+$("audition").onclick = () => {
+  try {
+    if (JSON.stringify(sourceRequest) !== JSON.stringify(currentRequest()))
+      throw new Error("This preview is stale. Generate again.");
+    stop();
+    audition = !audition;
+    render();
+    start();
+  } catch (e) {
+    status(e.message);
+  }
+};
+$("reject").onclick = () => {
+  stop();
+  candidate = null;
+  sourceRequest = null;
+  audition = false;
+  render();
+  status("Variation discarded.");
+};
+$("accept").onclick = () => {
+  try {
+    stop();
+    P.accept(history, candidate, sourceRequest, currentRequest());
+    candidate = null;
+    sourceRequest = null;
+    audition = false;
+    render();
+    status("Variation accepted. Undo restores the original.");
+  } catch (e) {
+    status(e.message);
+  }
+};
+function nudgeSelectedNotes(deltaTicks, deltaPitch) {
+  const c = clip(),
+    ids = selectionIds();
+  if (!c || !ids.size || audition) return;
+  const originals = c.notes.filter((n) => ids.has(n.id));
+  const moved = P.moveNotes(originals, c.lengthTicks, deltaTicks, deltaPitch);
+  edit((p) => {
+    const target = p.clips.find((x) => x.id === c.id);
+    moved.forEach((note) =>
+      Object.assign(
+        target.notes.find((x) => x.id === note.id),
+        note,
+      ),
+    );
+  });
+}
+function handleKeydown(e) {
+  if (activeDrag) return;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target?.tagName)) return;
+  const mod = Boolean(e.metaKey || e.ctrlKey);
+  const key = (e.key || "").toLowerCase();
+  if (e.code === "Space") {
+    e.preventDefault();
+    start();
+    return;
+  }
+  if (mod && key === "z") {
+    e.preventDefault();
+    stop();
+    audition = false;
+    e.shiftKey ? history.redo() : history.undo();
+    render();
+    return;
+  }
+  if (mod && key === "y") {
+    e.preventDefault();
+    stop();
+    audition = false;
+    history.redo();
+    render();
+    return;
+  }
+  if (mod && key === "a") {
+    if (!clip()?.notes.length || audition) return;
+    e.preventDefault();
+    $("select-all").onclick();
+    return;
+  }
+  if (mod && key === "d") {
+    if (audition) return;
+    e.preventDefault();
+    if (selectionIds().size) $("duplicate-notes").onclick();
+    else if (clip()) $("duplicate").onclick();
+    return;
+  }
+  if (e.key === "Delete" || e.key === "Backspace") {
+    if (!selectionIds().size || audition) return;
+    e.preventDefault();
+    $("delete-note").onclick();
+    return;
+  }
+  if (e.key === "Escape") {
+    if (selectionIds().size) {
+      e.preventDefault();
+      selectedNotes.clear();
+      selectedNote = null;
+      render();
+    }
+    return;
+  }
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+    if (!selectionIds().size || audition) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 12 : 1;
+    if (e.key === "ArrowUp") nudgeSelectedNotes(0, step);
+    else if (e.key === "ArrowDown") nudgeSelectedNotes(0, -step);
+    else if (e.key === "ArrowRight") nudgeSelectedNotes(120, 0);
+    else if (e.key === "ArrowLeft") nudgeSelectedNotes(-120, 0);
+  }
+}
+document.addEventListener("keydown", handleKeydown);
+$("preset-select").replaceChildren(
+  ...P.patternLibrary.map(
+    (preset) =>
+      new Option(`${preset.name} (${preset.bpm} BPM · ${preset.style})`, preset.id),
+  ),
+);
+render();
+connect();

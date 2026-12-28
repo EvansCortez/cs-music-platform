@@ -1,0 +1,66 @@
+{
+  "version": 2,
+  "id": "artist-test-project",
+  "name": "Eight Bar Artist Test",
+  "createdAt": "2026-11-09T00:00:00.000Z",
+  "updatedAt": "2026-11-09T00:00:00.000Z",
+  "ppq": 480,
+  "bpm": 120,
+  "timeSignature": [4, 4],
+  "key": { "tonic": "C", "scale": "major" },
+  "style": "balanced",
+  "lengthTicks": 15360,
+  "loop": { "startTick": 0, "endTick": 15360 },
+  "tracks": [
+    { "id": "artist-lead", "name": "Melody", "role": "lead", "wave": "sine", "pitch": 72, "color": "#54cbb1", "volume": 0.65, "pan": 0.15, "muted": false, "solo": false },
+    { "id": "artist-bass", "name": "Bass", "role": "bass", "wave": "triangle", "pitch": 48, "color": "#e78292", "volume": 0.6, "pan": 0, "muted": false, "solo": false },
+    { "id": "artist-pulse", "name": "Synth Pulse", "role": "other", "wave": "square", "pitch": 60, "color": "#89b5e8", "volume": 0.18, "pan": -0.15, "muted": false, "solo": false }
+  ],
+  "clips": [
+    { "id": "artist-melody-clip", "trackId": "artist-lead", "name": "C major phrase", "startTick": 0, "lengthTicks": 15360, "notes": [
+      { "id": "m1", "pitch": 72, "startTick": 0, "durationTicks": 720, "velocity": 96 },
+      { "id": "m2", "pitch": 76, "startTick": 960, "durationTicks": 480, "velocity": 84 },
+      { "id": "m3", "pitch": 79, "startTick": 1920, "durationTicks": 960, "velocity": 92 },
+      { "id": "m4", "pitch": 76, "startTick": 3120, "durationTicks": 480, "velocity": 80 },
+      { "id": "m5", "pitch": 69, "startTick": 3840, "durationTicks": 720, "velocity": 90 },
+      { "id": "m6", "pitch": 72, "startTick": 4800, "durationTicks": 720, "velocity": 84 },
+      { "id": "m7", "pitch": 77, "startTick": 5760, "durationTicks": 960, "velocity": 94 },
+      { "id": "m8", "pitch": 76, "startTick": 6960, "durationTicks": 480, "velocity": 80 },
+      { "id": "m9", "pitch": 74, "startTick": 7680, "durationTicks": 720, "velocity": 92 },
+      { "id": "m10", "pitch": 79, "startTick": 8640, "durationTicks": 480, "velocity": 86 },
+      { "id": "m11", "pitch": 77, "startTick": 9600, "durationTicks": 720, "velocity": 88 },
+      { "id": "m12", "pitch": 74, "startTick": 10560, "durationTicks": 480, "velocity": 80 },
+      { "id": "m13", "pitch": 76, "startTick": 11520, "durationTicks": 720, "velocity": 94 },
+      { "id": "m14", "pitch": 74, "startTick": 12480, "durationTicks": 480, "velocity": 82 },
+      { "id": "m15", "pitch": 72, "startTick": 13440, "durationTicks": 1440, "velocity": 98 }
+    ] },
+    { "id": "artist-bass-clip", "trackId": "artist-bass", "name": "Root progression", "startTick": 0, "lengthTicks": 15360, "notes": [
+      { "id": "b1", "pitch": 48, "startTick": 0, "durationTicks": 1440, "velocity": 94 },
+      { "id": "b2", "pitch": 48, "startTick": 1920, "durationTicks": 1440, "velocity": 86 },
+      { "id": "b3", "pitch": 45, "startTick": 3840, "durationTicks": 1440, "velocity": 92 },
+      { "id": "b4", "pitch": 41, "startTick": 5760, "durationTicks": 1440, "velocity": 88 },
+      { "id": "b5", "pitch": 43, "startTick": 7680, "durationTicks": 1440, "velocity": 94 },
+      { "id": "b6", "pitch": 43, "startTick": 9600, "durationTicks": 1440, "velocity": 86 },
+      { "id": "b7", "pitch": 48, "startTick": 11520, "durationTicks": 1440, "velocity": 92 },
+      { "id": "b8", "pitch": 48, "startTick": 13440, "durationTicks": 1440, "velocity": 96 }
+    ] },
+    { "id": "artist-pulse-clip", "trackId": "artist-pulse", "name": "Half note pulse", "startTick": 0, "lengthTicks": 15360, "notes": [
+      { "id": "r1", "pitch": 60, "startTick": 0, "durationTicks": 120, "velocity": 90 },
+      { "id": "r2", "pitch": 60, "startTick": 960, "durationTicks": 120, "velocity": 65 },
+      { "id": "r3", "pitch": 60, "startTick": 1920, "durationTicks": 120, "velocity": 90 },
+      { "id": "r4", "pitch": 60, "startTick": 2880, "durationTicks": 120, "velocity": 65 },
+      { "id": "r5", "pitch": 57, "startTick": 3840, "durationTicks": 120, "velocity": 90 },
+      { "id": "r6", "pitch": 57, "startTick": 4800, "durationTicks": 120, "velocity": 65 },
+      { "id": "r7", "pitch": 60, "startTick": 5760, "durationTicks": 120, "velocity": 90 },
+      { "id": "r8", "pitch": 60, "startTick": 6720, "durationTicks": 120, "velocity": 65 },
+      { "id": "r9", "pitch": 62, "startTick": 7680, "durationTicks": 120, "velocity": 90 },
+      { "id": "r10", "pitch": 62, "startTick": 8640, "durationTicks": 120, "velocity": 65 },
+      { "id": "r11", "pitch": 62, "startTick": 9600, "durationTicks": 120, "velocity": 90 },
+      { "id": "r12", "pitch": 62, "startTick": 10560, "durationTicks": 120, "velocity": 65 },
+      { "id": "r13", "pitch": 60, "startTick": 11520, "durationTicks": 120, "velocity": 90 },
+      { "id": "r14", "pitch": 60, "startTick": 12480, "durationTicks": 120, "velocity": 65 },
+      { "id": "r15", "pitch": 60, "startTick": 13440, "durationTicks": 120, "velocity": 90 },
+      { "id": "r16", "pitch": 60, "startTick": 14400, "durationTicks": 120, "velocity": 65 }
+    ] }
+  ]
+}
