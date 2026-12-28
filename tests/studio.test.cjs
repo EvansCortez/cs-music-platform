@@ -589,3 +589,60 @@ test("session metadata badge updates with tempo and key and offline WAV embeds m
   assert.equal(Buffer.from(wav.slice(0, 4)).toString(), "RIFF");
   assert.match(text, /BPM=96; KEY=D Minor/);
 });
+
+test("native bridge streams hello, DAW sync, MIDI, and synth voice params", async () => {
+  const app = runtime();
+  const frames = [];
+  let activeWs = null;
+  app.context.WebSocket = class {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      activeWs = this;
+    }
+    send(data) {
+      frames.push(JSON.parse(data));
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  };
+  await app.run("connect()");
+  app.elements.get("bridge-connect").onclick();
+  activeWs.onopen();
+  assert.ok(frames.some((f) => f.type === "hello" && f.role === "studio"));
+  assert.ok(frames.some((f) => f.type === "voice" && f.cutoff === 4200));
+  // Incoming peer update updates UI status
+  activeWs.onmessage({
+    data: JSON.stringify({ type: "peers", pluginCount: 2 }),
+  });
+  assert.equal(
+    app.elements.get("bridge-status").textContent,
+    "Connected · 2 plugins",
+  );
+  // Adjusting cutoff updates voiceParams and streams a voice frame
+  app.elements.get("voice-cutoff").value = 1600;
+  app.elements.get("voice-cutoff").oninput();
+  assert.ok(frames.some((f) => f.type === "voice" && f.cutoff === 1600));
+  // Starting playback streams DAW sync + MIDI frames
+  app.elements.get("add-note").onclick();
+  await app.run("start()");
+  assert.ok(frames.some((f) => f.type === "sync" && f.state === "play"));
+  assert.ok(frames.some((f) => f.type === "midi" && f.bytes[1] === 72));
+  app.run("stop()");
+  assert.ok(frames.some((f) => f.type === "sync" && f.state === "stop"));
+});
+
+test("DAW dock tabs toggle active panel visibility cleanly", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("tab-ai").onclick();
+  assert.equal(app.elements.get("panel-ai").hidden, false);
+  assert.equal(app.elements.get("panel-piano").hidden, true);
+  assert.equal(app.elements.get("panel-recording").hidden, true);
+  assert.equal(app.elements.get("panel-bridge").hidden, true);
+  app.elements.get("tab-bridge").onclick();
+  assert.equal(app.elements.get("panel-bridge").hidden, false);
+  assert.equal(app.elements.get("panel-ai").hidden, true);
+});

@@ -1,11 +1,12 @@
 from random import Random
 from typing import List, Literal, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+import bridge
 import markov
 import v2_generate
 from v2_schema import GenerateRequest, GenerateResponse
@@ -88,3 +89,21 @@ def generate_v2(payload: GenerateRequest):
 @app.get("/v2/capabilities")
 def capabilities_v2():
     return v2_generate.capabilities()
+
+
+@app.get("/v2/bridge/status")
+def bridge_status():
+    return bridge.hub.status()
+
+
+@app.websocket("/v2/bridge")
+async def bridge_ws(websocket: WebSocket):
+    await bridge.hub.connect(websocket)
+    try:
+        while True:
+            message = await websocket.receive_json()
+            await bridge.hub.handle_message(websocket, message)
+    except WebSocketDisconnect:
+        await bridge.hub.disconnect(websocket)
+    except Exception:
+        await bridge.hub.disconnect(websocket)

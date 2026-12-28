@@ -307,9 +307,54 @@ main {
   background: #ffce6b;
   pointer-events: none;
 }
-.recording {
+.studio-dock {
   margin-top: 16px;
-  border-top: 1px solid #414244;
+  border: 1px solid #414244;
+  border-radius: 6px;
+  background: #1b1d1f;
+  overflow: hidden;
+}
+.dock-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  background: #202224;
+  border-bottom: 1px solid #414244;
+  flex-wrap: wrap;
+}
+.dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: #aeb4b9;
+  padding: 6px 12px;
+  font-weight: 500;
+}
+.dock-tab:hover {
+  color: #eceef0;
+  background: #282b2e;
+}
+.dock-tab[aria-selected="true"] {
+  color: #fff;
+  background: #1b1d1f;
+  border-color: #414244 #414244 #54cbb1;
+}
+.tab-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #2e3236;
+  color: #cfd5da;
+}
+.dock-panel {
+  padding: 4px 14px 14px;
+}
+.recording {
+  margin-top: 0;
 }
 #record-mic.recording-active {
   background: #b93842;
@@ -362,8 +407,7 @@ main {
   display: block;
 }
 .editor {
-  border-top: 1px solid #414244;
-  margin-top: 16px;
+  margin-top: 0;
 }
 .editor-controls {
   display: flex;
@@ -485,8 +529,7 @@ fieldset input[type="number"] {
   filter: saturate(0.3);
 }
 .ai {
-  margin-top: 16px;
-  border-top: 1px solid #414244;
+  margin-top: 0;
 }
 .ai-tools {
   display: flex;
@@ -496,6 +539,26 @@ fieldset input[type="number"] {
 }
 .ai-tools input[type="range"] {
   width: 110px;
+}
+.bridge {
+  margin-top: 0;
+}
+.bridge-tools {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.bridge-tools input[type="range"] {
+  width: 100px;
+}
+.bridge-tools output {
+  font-size: 11px;
+  color: #aeb4b9;
+  min-width: 52px;
+}
+#bridge-status {
+  margin-left: auto;
 }
 .app-footer {
   display: flex;

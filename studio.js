@@ -34,6 +34,15 @@ let mediaRecorder = null,
   mediaStream = null,
   recordedChunks = [],
   recording = false;
+const bridgeUrl = "ws://127.0.0.1:8001/v2/bridge";
+let bridgeSocket = null,
+  bridgeConnected = false;
+const voiceParams = {
+  cutoff: 4200,
+  resonance: 1,
+  attack: 0.01,
+  release: 0.15,
+};
 function selectionIds() {
   const valid = new Set(clip()?.notes.map((n) => n.id) || []);
   const ids = new Set([...selectedNotes].filter((id) => valid.has(id)));
@@ -575,6 +584,8 @@ function renderAudioRegions() {
   if (!container) return;
   container.replaceChildren();
   const regions = project().audioRegions || [];
+  if ($("tab-audio-badge"))
+    $("tab-audio-badge").textContent = String(regions.length);
   if (!regions.length) {
     const empty = document.createElement("div");
     empty.className = "audio-empty";
@@ -1261,22 +1272,166 @@ async function connectMidi() {
     status("Web MIDI access was denied or unavailable.");
   }
 }
+function sendBridge(payload) {
+  if (!bridgeSocket || bridgeSocket.readyState !== 1) return false;
+  try {
+    bridgeSocket.send(JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function sendBridgeSync(state, positionTick = 0) {
+  const p = project();
+  return sendBridge({
+    type: "sync",
+    state,
+    bpm: p.bpm,
+    ppq: P.PPQ,
+    positionTick,
+    timeSignature: p.timeSignature,
+    key: p.key,
+    loop: p.loop,
+  });
+}
+function sendBridgeVoice() {
+  const t = project().tracks.find((x) => x.id === clip()?.trackId) || project().tracks[0];
+  return sendBridge({
+    type: "voice",
+    trackId: t?.id || null,
+    waveform: t?.wave || "sine",
+    cutoff: voiceParams.cutoff,
+    resonance: voiceParams.resonance,
+    attack: voiceParams.attack,
+    release: voiceParams.release,
+  });
+}
+function updateVoiceReadouts() {
+  if ($("voice-cutoff-val"))
+    $("voice-cutoff-val").textContent = `${Math.round(voiceParams.cutoff)} Hz`;
+  if ($("voice-resonance-val"))
+    $("voice-resonance-val").textContent = `${voiceParams.resonance.toFixed(1)} Q`;
+  if ($("voice-attack-val"))
+    $("voice-attack-val").textContent = `${Math.round(voiceParams.attack * 1000)} ms`;
+  if ($("voice-release-val"))
+    $("voice-release-val").textContent = `${Math.round(voiceParams.release * 1000)} ms`;
+}
+function toggleBridge() {
+  if (bridgeSocket) {
+    bridgeSocket.close();
+    bridgeSocket = null;
+    bridgeConnected = false;
+    $("bridge-status").textContent = "Disconnected";
+    $("bridge-connect").textContent = "Connect Bridge";
+    $("bridge-connect").setAttribute("aria-pressed", "false");
+    $("bridge-sync").disabled = true;
+    status("Native bridge disconnected.");
+    return;
+  }
+  if (!globalThis.WebSocket) {
+    status("WebSocket bridge is not supported in this environment.");
+    return;
+  }
+  try {
+    const ws = new globalThis.WebSocket(bridgeUrl);
+    bridgeSocket = ws;
+    $("bridge-status").textContent = "Connecting...";
+    ws.onopen = () => {
+      bridgeConnected = true;
+      $("bridge-status").textContent = "Connected · 0 plugins";
+      $("bridge-connect").textContent = "Disconnect Bridge";
+      $("bridge-connect").setAttribute("aria-pressed", "true");
+      $("bridge-sync").disabled = false;
+      sendBridge({
+        type: "hello",
+        role: "studio",
+        name: project().name,
+        capabilities: ["midi", "sync", "voice"],
+      });
+      sendBridgeVoice();
+      status("Native bridge connected on /v2/bridge.");
+    };
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "peers") {
+          const n = msg.pluginCount || 0;
+          $("bridge-status").textContent =
+            `Connected · ${n} plugin${n === 1 ? "" : "s"}`;
+        } else if (msg.type === "sync" && Number.isInteger(msg.bpm)) {
+          if (msg.bpm >= 70 && msg.bpm <= 180 && msg.bpm !== project().bpm) {
+            edit((p) => {
+              p.bpm = msg.bpm;
+            });
+            status(`DAW sync updated tempo to ${msg.bpm} BPM.`);
+          }
+        } else if (msg.type === "voice") {
+          if (Number.isFinite(msg.cutoff)) voiceParams.cutoff = msg.cutoff;
+          if (Number.isFinite(msg.resonance)) voiceParams.resonance = msg.resonance;
+          if (Number.isFinite(msg.attack)) voiceParams.attack = msg.attack;
+          if (Number.isFinite(msg.release)) voiceParams.release = msg.release;
+          updateVoiceReadouts();
+        }
+      } catch {
+        // Ignore malformed bridge frames.
+      }
+    };
+    ws.onerror = () => {
+      status("Could not connect to native bridge at /v2/bridge.");
+    };
+    ws.onclose = () => {
+      if (bridgeSocket === ws) {
+        bridgeSocket = null;
+        bridgeConnected = false;
+        $("bridge-status").textContent = "Disconnected";
+        $("bridge-connect").textContent = "Connect Bridge";
+        $("bridge-connect").setAttribute("aria-pressed", "false");
+        $("bridge-sync").disabled = true;
+      }
+    };
+  } catch {
+    bridgeSocket = null;
+    status("Could not open native bridge connection.");
+  }
+}
 function voice(t, n, time, duration) {
   if (!t.volume) return;
   sendMidiNote(t, n, time, duration);
+  if (bridgeConnected) {
+    const ch = trackChannel(t.id) & 15;
+    const vel = Math.max(1, Math.min(127, Math.round(n.velocity * t.volume)));
+    sendBridge({
+      type: "midi",
+      bytes: [0x90 | ch, n.pitch & 127, vel],
+      channel: ch,
+      trackId: t.id,
+      durationMs: Math.round(duration * 1000),
+    });
+  }
   const osc = audio.createOscillator(),
+    filter = audio.createBiquadFilter?.(),
     gain = audio.createGain(),
     pan = audio.createStereoPanner(),
+    attack = Math.min(voiceParams.attack, Math.max(0.005, duration * 0.4)),
+    release = Math.min(voiceParams.release, Math.max(0.015, duration * 0.5)),
     end = time + Math.max(0.02, duration),
     peak = ((t.volume * n.velocity) / 127) * 0.25;
   osc.type = t.wave;
   osc.frequency.value = 440 * 2 ** ((n.pitch - 69) / 12);
   pan.pan.value = t.pan;
   gain.gain.setValueAtTime(0, time);
-  gain.gain.linearRampToValueAtTime(peak, time + 0.005);
-  gain.gain.setValueAtTime(peak * 0.8, Math.max(time + 0.005, end - 0.015));
+  gain.gain.linearRampToValueAtTime(peak, time + attack);
+  gain.gain.setValueAtTime(peak * 0.8, Math.max(time + attack, end - release));
   gain.gain.linearRampToValueAtTime(0, end);
-  osc.connect(gain);
+  if (filter) {
+    filter.type = "lowpass";
+    filter.frequency.value = voiceParams.cutoff;
+    filter.Q.value = voiceParams.resonance;
+    osc.connect(filter);
+    filter.connect(gain);
+  } else {
+    osc.connect(gain);
+  }
   gain.connect(pan);
   pan.connect(master);
   osc.start(time);
@@ -1285,6 +1440,7 @@ function voice(t, n, time, duration) {
   osc.onended = () => {
     voices.delete(osc);
     osc.disconnect();
+    filter?.disconnect();
     gain.disconnect();
     pan.disconnect();
   };
@@ -1383,6 +1539,7 @@ async function start() {
     anchor = audio.currentTime + 0.05;
     scheduledUntil = 0;
     sendMidiControls();
+    sendBridgeSync("play", project().loop.startTick);
     const p = project();
     const secondsPerTick = 60 / p.bpm / P.PPQ;
     (p.audioRegions || []).forEach((r) => {
@@ -1428,6 +1585,7 @@ function stop() {
   voices.forEach((v) => v.stop());
   voices.clear();
   allMidiNotesOff();
+  sendBridgeSync("stop", 0);
   $("play").textContent = "Play";
   $("position").textContent = "1.1.1";
   $("playhead").style.left = "240px";
@@ -1580,6 +1738,23 @@ $("midi-output").onchange = () => {
   status(out ? `MIDI output: ${out.name || out.id}.` : "MIDI output disabled.");
 };
 $("load-preset").onclick = () => loadPreset($("preset-select").value);
+$("bridge-connect").onclick = toggleBridge;
+$("bridge-sync").onclick = () => {
+  if (sendBridgeSync(playing ? "play" : "stop", project().loop.startTick))
+    status(`Sent DAW sync pulse (${project().bpm} BPM).`);
+};
+for (const [el, key] of [
+  ["voice-cutoff", "cutoff"],
+  ["voice-resonance", "resonance"],
+  ["voice-attack", "attack"],
+  ["voice-release", "release"],
+]) {
+  $(el).oninput = $(el).onchange = () => {
+    voiceParams[key] = Number($(el).value);
+    updateVoiceReadouts();
+    sendBridgeVoice();
+  };
+}
 $("export-project").onclick = () =>
   download(
     JSON.stringify(project(), null, 2),
@@ -1866,5 +2041,25 @@ $("preset-select").replaceChildren(
       new Option(`${preset.name} (${preset.bpm} BPM · ${preset.style})`, preset.id),
   ),
 );
+const dockTabs = [
+  ["tab-piano", "panel-piano"],
+  ["tab-recording", "panel-recording"],
+  ["tab-ai", "panel-ai"],
+  ["tab-bridge", "panel-bridge"],
+];
+function selectDockTab(activePanelId) {
+  dockTabs.forEach(([tabId, panelId]) => {
+    const active = panelId === activePanelId;
+    const tab = $(tabId);
+    const panel = $(panelId);
+    if (tab) tab.setAttribute("aria-selected", String(active));
+    if (panel) panel.hidden = !active;
+  });
+}
+dockTabs.forEach(([tabId, panelId]) => {
+  const tab = $(tabId);
+  if (tab) tab.onclick = () => selectDockTab(panelId);
+});
+updateVoiceReadouts();
 render();
 connect();

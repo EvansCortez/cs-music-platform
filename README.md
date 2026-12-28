@@ -1,92 +1,87 @@
 # CS Music Platform
 
-A browser-based music production platform exploring digital signal processing (DSP), machine learning, real-time scheduling algorithms, MIDI workflows, and generative audio architectures. The project starts as a mini digital audio workstation (DAW) and scales toward AI-assisted composition tools for producers.
+A browser-based music production platform exploring digital signal processing (DSP), statistical music generation, real-time audio scheduling, MIDI & Web MIDI workflows, waveform recording, and native C++/JUCE plugin integration.
 
-This is built as a portfolio-grade music technology project: the frontend behaves like a lightweight production environment, while the backend is shaped for ML-driven melody and rhythm generation.
+The platform is built as a decoupled 3-tier music technology system: a zero-dependency Web Audio DAW frontend, a Python/FastAPI generative AI & WebSocket bridge service, and a C++/JUCE VST3/AU synthesizer prototype.
 
 ## Architecture Overview
 
-The system is designed in decoupled tiers to explore different paradigms of Computer Science:
-*   **Tier 1 (Frontend):** A DAW-style client-side sequencer built with the HTML5 **Web Audio API**, including transport controls, timeline lanes, track controls, and a lookahead audio scheduling loop.
-*   **Tier 2 (Generative Engine):** A **Python/FastAPI** service providing Markov-chain rhythm generation and note-based clip variations. See [the integration handoff](backend/INTEGRATION_HANDOFF.md).
-*   **Tier 3 (Native Hardware - Future):** Low-latency **C++/JUCE** audio plugins capable of consuming MIDI data streams from the web frontend inside external Digital Audio Workstations (DAWs).
+* **Tier 1 (Frontend — Session Studio):** A DAW-style web workstation built with the **Web Audio API**, **Web MIDI API**, **MediaRecorder**, and **OfflineAudioContext**, featuring an 8-bar arrangement timeline and a tabbed DAW inspector dock (Piano Roll, Audio & Waveforms, AI Variations, Native Bridge & Synth).
+* **Tier 2 (Generative Engine & Real-Time Bridge):** A **Python/FastAPI** service providing Markov-chain rhythm and clip variation generation (`/v2/generate`, `/v2/capabilities`) plus a low-latency WebSocket MIDI/DAW sync hub (`/v2/bridge`). See [backend/INTEGRATION_HANDOFF.md](backend/INTEGRATION_HANDOFF.md).
+* **Tier 3 (Native Hardware & Plugin Prototype):** A CMake **C++/JUCE 8** VST3/AU/Standalone 8-voice synthesizer prototype ([native/juce-plugin/](native/juce-plugin/README.md)) with host DAW `AudioPlayHead` sync and plugin-driven voice parameters.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the system diagram and API contract.
-
----
-
-## Current Features (Tier 1 DAW Prototype)
-
-*   **Lookahead Scheduler:** Uses a short JavaScript timer loop with the high-precision Web Audio hardware clock (`AudioContext.currentTime`) to schedule notes ahead of playback and reduce timing drift from UI rendering.
-*   **Arrangement:** Eight bars, four instrument tracks, clip placement and length controls, independent duplication and deletion. Double-click an empty lane to create a clip.
-*   **Piano Roll:** Click to draw notes or use Add Note. Shift-click to select several notes, or use Select All Notes. Drag selected notes together with their timing and pitch intervals preserved; duplicate or delete a selection in one undoable action. Right-edge resizing and numeric pitch, position, duration and velocity controls act on the focused note. Movement snaps to sixteenths and rejects collisions.
-*   **Transport:** Audio-clock playback, one-bar or eight-bar cycling, duration-aware voices and an actual output peak meter. Tempo edits stop playback.
-*   **Mixing:** Per-track mute, solo, volume and pan.
-*   **AI Variations:** Discovers `/v2/capabilities`, requests a single-clip variation, auditions it temporarily, and accepts or rejects it. Selected notes can be protected from AI with clip-scoped locks. Acceptance rejects changes to protected notes and is undoable; stale input snapshots cannot be accepted. Locks are session-only generation settings and reset on project load, import or page reload. Manual edits remain available. Offline AI does not replace musical work with a fallback.
-*   **Project State:** Version-2 clip/note documents, 100-action undo/redo, browser save/load, JSON import/download. Loading a v1 grid migrates it into one-bar clips inside an eight-bar project; the original storage key remains untouched.
-*   **MIDI Export:** Format-1 file with conductor and named instrument tracks, 480 PPQ, independent note velocity, volume/pan controllers and an exact eight-bar end. All tracks are exported, including muted tracks.
-*   **Synthesis:** Each track can select and audition four oscillator sounds (sine, triangle, saw and square). Choices are saved and undoable; no acoustic sample library, microphone recording or audio export yet.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 3-tier system diagram and API contracts.
 
 ---
 
-## Tech Stack & API Paradigms
+## Features
 
-*   **Frontend Language:** JavaScript (ES6+)
-*   **Audio Pipeline:** Web Audio API (AudioContext, Oscillators, Custom Gain Envelopes)
-*   **AI/ML Backend:** Python / FastAPI, markov-notes 1.4.0 (statistical model; not a neural network)
-*   **Layout & Styling:** Vanilla HTML5 / Responsive CSS Grid
+### Tier 1 — Browser DAW & Producer Workflow
+* **Lookahead Scheduler:** High-precision Web Audio clock (`AudioContext.currentTime`) lookahead scheduling with 1-bar, 2-bar, and 8-bar cycling, duration-aware voices, and a real-time output peak meter.
+* **Arrangement & Piano Roll:** Eight bars, four instrument tracks, clip placement/resizing/duplication, multi-note selection, group dragging, edge resizing, and 100-action atomic undo/redo.
+* **Pattern Library:** Built-in undoable genre presets (*Lo-Fi Chill*, *House Groove*, *Synthwave Drive*, *Neo-Soul Pocket*).
+* **Synthesis & Plugin Voice:** Per-track waveform selection (Sine, Triangle, Sawtooth, Square) with real-time low-pass filter (`Cutoff`, `Resonance`) and ADSR (`Attack`, `Release`) controls.
+* **Keyboard Shortcuts:** `Space` (Play/Stop), `⌘/Ctrl+Z` (Undo), `⇧⌘/Ctrl+Z` / `⌘/Ctrl+Y` (Redo), `⌘/Ctrl+A` (Select All), `⌘/Ctrl+D` (Duplicate), `↑↓` (Transpose ±1 / `Shift` ±12), `←→` (Nudge ±1/16th), `Delete`/`Backspace` (Delete), `Escape` (Clear selection).
+* **Project State & Metadata:** Version-2 JSON save/load/import/export, legacy v1 migration, and live session tempo/key/duration metadata.
+
+### Recording, Audio & MIDI Export
+* **Microphone Recording & Audio Import:** Capture mic takes via `MediaRecorder` or import audio files into timeline-synced **Waveform Regions** with 96-bar SVG waveform visualization.
+* **Basic Clip Trimming:** Non-destructive start/end trimming with live visual dimming of trimmed-out regions (undoable).
+* **MIDI & Stem Export:** Format-1 MIDI export (480 PPQ, conductor track with tempo + key signature meta-events, volume/pan CCs) for the full session or individual per-track `.mid` stems.
+* **Offline WAV Export:** Pure-JS 16-bit PCM RIFF/WAVE encoder with `OfflineAudioContext` rendering for full mix (`session-mix.wav`) and per-track/region WAV stems, embedding session tempo and key in RIFF `LIST/INFO` metadata.
+* **Web MIDI Output:** Direct hardware/virtual MIDI port output (`navigator.requestMIDIAccess()`) with timestamped Note On/Off, CC 7/10, and All Notes Off on stop.
+
+### Tier 2 & 3 — AI Variations & Native Integration
+* **AI Clip Variations:** Capability discovery (`/v2/capabilities`), single-clip Markov variation generation (`markov-notes 1.4.0`), temporary auditioning, clip-scoped note locks, and atomic undoable acceptance.
+* **Real-Time Native Bridge (`/v2/bridge`):** WebSocket hub relaying `midi`, `sync` (BPM/PPQ/transport), and `voice` parameter frames between Session Studio and external plugins/DAWs.
+* **JUCE VST3/AU Prototype:** Polyphonic C++ synth voice + host DAW sync in [native/juce-plugin/](native/juce-plugin/README.md).
 
 ---
 
 ## Getting Started Locally
 
-Since the project uses standard web API components, you can run it instantly without heavy build steps:
+### Quick Start (Makefile)
 
-1. Clone this repository to your machine:
+```bash
+# Run frontend (:8000) and FastAPI backend (:8001) together
+make dev
+
+# Run all frontend + backend test suites
+make test
+```
+
+### Manual Setup
+
+1. **Start the AI & WebSocket Bridge backend (`:8001`):**
    ```bash
-   git clone https://github.com/EvansCortez/cs-music-platform.git
+   cd backend
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements-dev.txt
+   uvicorn main:app --reload --port 8001
    ```
-   
-2. Navigate into the project folder:
-   ```bash
-   cd cs-music-platform
-   ```
-   
-3. Serve the frontend over localhost so it can use the backend's allowed origin:
+
+2. **Serve the frontend (`:8000`):**
    ```bash
    python3 -m http.server 8000
    ```
 
-4. Visit `http://localhost:8000`, select a clip, add notes in the piano roll, and press Play. Start the backend for AI variations.
+3. Open `http://localhost:8000` in your browser.
 
-Browser storage belongs to its original URL origin. If an old session was saved by opening `index.html` directly, open that same file URL, choose Load and Download Project, then import the downloaded JSON in the localhost studio. Migration never deletes the old save.
+### Building the Native JUCE Plugin (Optional)
 
-## Running the AI Backend
+See [native/juce-plugin/README.md](native/juce-plugin/README.md) for CMake VST3/AU/Standalone build instructions.
 
-Editing, playback, save/load and export work without the backend. AI variation controls are enabled after capability discovery succeeds:
+---
 
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8001
-```
-
-Then run the frontend on port `8000`:
+## Running Tests
 
 ```bash
-cd ..
-python3 -m http.server 8000
+# Frontend unit & studio runtime tests (41+ tests)
+node --test tests/*.test.cjs
+
+# Backend API, Markov, quality, and WebSocket bridge tests (314+ tests)
+cd backend && .venv/bin/pytest
 ```
 
-## Next Milestones
-
-Run frontend regression checks with `node --test tests/*.test.cjs`. `project.js` is the current document model and `studio.js` the UI/runtime; `app.js` is the previous grid prototype, retained but no longer loaded.
-
-* Add sample-based instruments, rectangle selection and recording. Clip dragging currently moves one clip at a time on its existing track.
-* Train a small ML model on MIDI/pattern data for style-aware melody and rhythm generation.
-* Add recording-style audio tracks with waveform regions.
-* Add live MIDI output support through the Web MIDI API.
-
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the full product roadmap.
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the completed 5-phase product roadmap.
