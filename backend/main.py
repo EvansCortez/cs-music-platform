@@ -11,6 +11,7 @@ import bridge
 import composer
 import ingest_midi
 import markov
+import neural_audio
 import platforms
 import v2_generate
 from v2_schema import GenerateRequest, GenerateResponse, Key, MAX_SEED
@@ -49,6 +50,13 @@ class ComposeRequest(BaseModel):
     seed: Optional[int] = Field(default=None, ge=0, le=MAX_SEED)
     bpm: Optional[int] = Field(default=None, ge=70, le=180)
     key: Optional[Key] = None
+
+
+class ComposeAudioRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=400)
+    bars: int = Field(default=4, ge=1, le=8)
+    seed: Optional[int] = Field(default=None, ge=0, le=MAX_SEED)
+    lyrics: Optional[str] = Field(default=None, max_length=800)
 
 
 class IngestMidiRequest(BaseModel):
@@ -161,14 +169,29 @@ def platforms_search(
         raise HTTPException(status_code=502, detail=f"Catalog search failed: {exc}")
 
 
+@app.get("/v2/neural/status")
+def neural_status_v2():
+    return neural_audio.neural_status()
+
+
+@app.post("/v2/compose-audio")
+def compose_audio_v2(payload: ComposeAudioRequest):
+    return neural_audio.compose_audio_stem(
+        prompt=payload.prompt,
+        bars=payload.bars,
+        seed=payload.seed,
+        lyrics=payload.lyrics,
+    )
+
+
 @app.get("/v2/bridge/status")
-def bridge_status():
-    return bridge.hub.status()
+def bridge_status(room: str = Query(default="default", max_length=32)):
+    return bridge.hub.status(room=room)
 
 
 @app.websocket("/v2/bridge")
-async def bridge_ws(websocket: WebSocket):
-    await bridge.hub.connect(websocket)
+async def bridge_ws(websocket: WebSocket, room: str = "default"):
+    await bridge.hub.connect(websocket, room=room)
     try:
         while True:
             message = await websocket.receive_json()

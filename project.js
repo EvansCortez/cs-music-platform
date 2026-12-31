@@ -7,6 +7,17 @@
     `id-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
   const roles = ["drums", "bass", "chords", "lead", "pad", "other"];
   const styles = ["balanced", "melodic", "beat", "ambient"];
+  const instruments = [
+    "sine",
+    "triangle",
+    "sawtooth",
+    "square",
+    "piano",
+    "rhodes",
+    "bass808",
+    "guitar",
+    "sampler",
+  ];
   const presets = [
     {
       name: "Lead",
@@ -182,7 +193,7 @@
         !t.name.length ||
         t.name.length > 64 ||
         !roles.includes(t.role) ||
-        !["sine", "triangle", "sawtooth", "square"].includes(t.wave) ||
+        !instruments.includes(t.wave) ||
         !integer(t.pitch, 0, 127) ||
         typeof t.color !== "string" ||
         !/^#[0-9a-f]{6}$/i.test(t.color) ||
@@ -192,7 +203,15 @@
         !Number.isFinite(t.pan) ||
         Math.abs(t.pan) > 1 ||
         typeof t.muted !== "boolean" ||
-        typeof t.solo !== "boolean"
+        typeof t.solo !== "boolean" ||
+        (t.eq !== undefined &&
+          (!t.eq ||
+            !Number.isFinite(t.eq.low) ||
+            Math.abs(t.eq.low) > 12 ||
+            !Number.isFinite(t.eq.mid) ||
+            Math.abs(t.eq.mid) > 12 ||
+            !Number.isFinite(t.eq.high) ||
+            Math.abs(t.eq.high) > 12))
       )
         fail();
     });
@@ -1005,9 +1024,7 @@
         id: nextId,
         name: String(t.name || "Track").slice(0, 64),
         role: roles.includes(t.role) ? t.role : "other",
-        wave: ["sine", "triangle", "sawtooth", "square"].includes(t.wave)
-          ? t.wave
-          : "sine",
+        wave: instruments.includes(t.wave) ? t.wave : "sine",
         pitch: Number.isInteger(t.pitch) ? Math.max(0, Math.min(127, t.pitch)) : 60,
         color: /^#[0-9a-f]{6}$/i.test(t.color || "") ? t.color : "#54cbb1",
         volume: Number.isFinite(t.volume) ? Math.max(0, Math.min(1, t.volume)) : 0.7,
@@ -1100,6 +1117,7 @@
     copy,
     id,
     presets,
+    instruments,
     patternLibrary,
     applyPreset,
     applyComposition,

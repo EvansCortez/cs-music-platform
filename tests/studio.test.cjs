@@ -613,14 +613,11 @@ test("native bridge streams hello, DAW sync, MIDI, and synth voice params", asyn
   activeWs.onopen();
   assert.ok(frames.some((f) => f.type === "hello" && f.role === "studio"));
   assert.ok(frames.some((f) => f.type === "voice" && f.cutoff === 4200));
-  // Incoming peer update updates UI status
+  // Incoming peer update updates UI status with room info
   activeWs.onmessage({
-    data: JSON.stringify({ type: "peers", pluginCount: 2 }),
+    data: JSON.stringify({ type: "peers", room: "studio-1", connected: 3, pluginCount: 2 }),
   });
-  assert.equal(
-    app.elements.get("bridge-status").textContent,
-    "Connected · 2 plugins",
-  );
+  assert.match(app.elements.get("bridge-status").textContent, /3 peers.*2 plugins/);
   // Adjusting cutoff updates voiceParams and streams a voice frame
   app.elements.get("voice-cutoff").value = 1600;
   app.elements.get("voice-cutoff").oninput();
@@ -784,4 +781,49 @@ test("AI Song Composer, QWERTY musical typing, DSP drums, FX, and visualizer mod
   assert.equal(app.run("project().bpm"), 124);
   assert.equal(app.run("project().tracks[0].role"), "drums");
   assert.equal(app.run("voiceParams.cutoff"), 5800);
+});
+
+test("v3 stack: studio instruments, 3-band track EQ, master limiter, and Jam Room share", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  // Switch Lead track to Acoustic Piano and Rhodes EP (valid v3 instruments)
+  app.run('setTrackSound(project().tracks[0].id, "piano")');
+  assert.equal(app.run("project().tracks[0].wave"), "piano");
+  app.run('setTrackSound(project().tracks[0].id, "rhodes")');
+  assert.equal(app.run("project().tracks[0].wave"), "rhodes");
+  // Update Track 3-band EQ
+  app.elements.get("eq-low").value = 4;
+  app.elements.get("eq-low").oninput();
+  app.elements.get("eq-high").value = -3;
+  app.elements.get("eq-high").oninput();
+  assert.equal(app.run("project().tracks[0].eq.low"), 4);
+  assert.equal(app.run("project().tracks[0].eq.high"), -3);
+  // Master limiter toggle and threshold
+  app.elements.get("limiter-threshold").value = -10;
+  app.elements.get("limiter-threshold").oninput();
+  assert.equal(app.run("limiterThreshold"), -10);
+  app.elements.get("master-limiter").onclick();
+  assert.equal(app.run("limiterEnabled"), false);
+  // Collaborative Jam Room project share
+  const sent = [];
+  let ws = null;
+  app.context.WebSocket = class {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      ws = this;
+    }
+    send(d) {
+      sent.push(JSON.parse(d));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  };
+  app.context.document.getElementById("bridge-room").value = "neon-jam";
+  app.elements.get("bridge-connect").onclick();
+  ws.onopen();
+  assert.match(ws.url, /room=neon-jam/);
+  app.elements.get("bridge-share-project").onclick();
+  assert.ok(sent.some((f) => f.type === "project" && f.project.tracks.length === 4));
 });

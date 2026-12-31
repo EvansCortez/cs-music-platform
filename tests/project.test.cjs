@@ -379,3 +379,14 @@ test("applyComposition, applyImportedMidi, and releaseManifest produce valid dat
   assert.equal(h.project.bpm, 124);
   assert.equal(h.project.clips[0].notes[0].pitch, 69);
 });
+
+test("v3 instruments and per-track 3-band EQ pass schema validation", () => {
+  const p = P.create();
+  for (const inst of ["piano", "rhodes", "bass808", "guitar", "sampler"]) {
+    p.tracks[0].wave = inst;
+    p.tracks[0].eq = { low: 3, mid: -2, high: 4 };
+    assert.doesNotThrow(() => P.validate(p));
+  }
+  p.tracks[0].eq = { low: 20, mid: 0, high: 0 };
+  assert.throws(() => P.validate(p));
+});

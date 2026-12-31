@@ -57,13 +57,17 @@ const noteElements = new Map();
 let midiAccess = null,
   midiOutputId = "";
 const audioBuffers = new Map();
+const trackSamples = new Map();
 let mediaRecorder = null,
   mediaStream = null,
   recordedChunks = [],
   recording = false;
 const bridgeUrl = "ws://127.0.0.1:8001/v2/bridge";
 let bridgeSocket = null,
-  bridgeConnected = false;
+  bridgeConnected = false,
+  limiterNode = null,
+  limiterEnabled = true,
+  limiterThreshold = -6;
 const voiceParams = {
   cutoff: 4200,
   resonance: 1,
@@ -334,6 +338,11 @@ function render() {
       new Option("Triangle - mellow", "triangle"),
       new Option("Saw - bright", "sawtooth"),
       new Option("Square - hollow", "square"),
+      new Option("Acoustic Piano", "piano"),
+      new Option("Rhodes EP", "rhodes"),
+      new Option("808 Sub Bass", "bass808"),
+      new Option("Plucked Guitar", "guitar"),
+      new Option("Custom Sampler", "sampler"),
     );
     sound.value = t.wave;
     sound.onchange = () => setTrackSound(t.id, sound.value);
@@ -656,7 +665,9 @@ function render() {
   $("generate").disabled = aiDisabled;
   if ($("generate-takes")) $("generate-takes").disabled = aiDisabled;
   if ($("compose-song")) $("compose-song").disabled = generating || !capabilities;
+  if ($("compose-audio")) $("compose-audio").disabled = generating || !capabilities;
   if ($("add-track")) $("add-track").disabled = p.tracks.length >= 15;
+  syncTrackEqControls();
   syncReleaseArtwork();
   $("duplicate").disabled = !c;
   $("delete-clip").disabled = !c;
@@ -820,6 +831,61 @@ function renderAudioRegions() {
     container.append(card);
   });
 }
+// --- IndexedDB Offline Audio Persistence (PWA v3) ---
+function openAudioDb() {
+  return new Promise((resolve, reject) => {
+    if (!globalThis.indexedDB) {
+      resolve(null);
+      return;
+    }
+    const req = globalThis.indexedDB.open("cs-music-platform-audio-v3", 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains("audio"))
+        req.result.createObjectStore("audio");
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function persistAudioBuffer(regionId, buffer) {
+  try {
+    const db = await openAudioDb();
+    if (!db || !buffer?.getChannelData) return;
+    const channels = [];
+    const count = Math.max(1, buffer.numberOfChannels || 1);
+    for (let i = 0; i < count; i++) channels.push(buffer.getChannelData(i));
+    const wavBytes = P.encodeWav(channels, buffer.sampleRate || 44100, {
+      title: regionId,
+    });
+    const tx = db.transaction("audio", "readwrite");
+    tx.objectStore("audio").put(wavBytes.buffer, regionId);
+  } catch {
+    // IndexedDB unavailable (private mode / headless); keep in memory.
+  }
+}
+async function restorePersistedAudioBuffers() {
+  try {
+    const db = await openAudioDb();
+    if (!db) return;
+    const regions = project().audioRegions || [];
+    for (const r of regions) {
+      if (audioBuffers.has(r.id)) continue;
+      const raw = await new Promise((resolve) => {
+        const tx = db.transaction("audio", "readonly");
+        const req = tx.objectStore("audio").get(r.id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+      if (raw) {
+        ensureAudio();
+        const decoded = await audio.decodeAudioData(raw.slice(0));
+        audioBuffers.set(r.id, decoded);
+      }
+    }
+  } catch {
+    // Ignore storage decode errors.
+  }
+}
 function addAudioRegionFromBuffer(name, buffer, startTick = 0) {
   const channelData = buffer.getChannelData(0);
   const durationSec = Number(
@@ -837,6 +903,7 @@ function addAudioRegionFromBuffer(name, buffer, startTick = 0) {
     peaks: P.computePeaks(channelData, 96),
   };
   audioBuffers.set(region.id, buffer);
+  persistAudioBuffer(region.id, buffer);
   edit((p) => {
     if (!Array.isArray(p.audioRegions)) p.audioRegions = [];
     p.audioRegions.push(region);
@@ -981,12 +1048,23 @@ async function renderOfflineWav(options = {}) {
   );
   const offlineMaster = ctx.createGain();
   offlineMaster.gain.value = 0.5;
-  offlineMaster.connect(ctx.destination);
+  if (limiterEnabled && ctx.createDynamicsCompressor) {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = limiterThreshold;
+    comp.knee.value = 4;
+    comp.ratio.value = 12;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.12;
+    offlineMaster.connect(comp);
+    comp.connect(ctx.destination);
+  } else {
+    offlineMaster.connect(ctx.destination);
+  }
   const solo = p.tracks.some((t) => t.solo);
   const tracks = options.trackId
     ? p.tracks.filter((t) => t.id === options.trackId)
     : p.tracks;
-    tracks.forEach((t) => {
+  tracks.forEach((t) => {
     if (!options.trackId && (t.muted || (solo && !t.solo))) return;
     if (!t.volume) return;
     p.clips
@@ -999,26 +1077,7 @@ async function renderOfflineWav(options = {}) {
             triggerDrum(ctx, offlineMaster, n.pitch, n.velocity, t.volume, t.pan, start);
             return;
           }
-          const end = start + dur;
-          const peak = ((t.volume * n.velocity) / 127) * 0.25;
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          const pan = ctx.createStereoPanner();
-          osc.type = t.wave;
-          osc.frequency.value = 440 * 2 ** ((n.pitch - 69) / 12);
-          pan.pan.value = t.pan;
-          gain.gain.setValueAtTime(0, start);
-          gain.gain.linearRampToValueAtTime(peak, start + 0.005);
-          gain.gain.setValueAtTime(
-            peak * 0.8,
-            Math.max(start + 0.005, end - 0.015),
-          );
-          gain.gain.linearRampToValueAtTime(0, end);
-          osc.connect(gain);
-          gain.connect(pan);
-          pan.connect(offlineMaster);
-          osc.start(start);
-          osc.stop(end);
+          triggerInstrument(ctx, offlineMaster, t, n, start, dur);
         });
       });
   });
@@ -1425,71 +1484,7 @@ async function composeSong() {
       if (Number.isFinite(data.fx.delay)) fxParams.delay = data.fx.delay;
       if (Number.isFinite(data.fx.cutoff)) voiceParams.cutoff = data.fx.cutoff;
       updateFxControls();
-      $("visualizer").onclick = () => {
-  visualizerMode =
-    visualizerMode === "both"
-      ? "spectrum"
-      : visualizerMode === "spectrum"
-        ? "wave"
-        : "both";
-  status(`Visualizer mode: ${visualizerMode}.`);
-};
-function bindPianoMarquee() {
-  const piano = $("piano");
-  if (!piano) return;
-  piano.onpointerdown = (down) => {
-    if (down.button !== 0 || activeDrag || audition) return;
-    if (!down.target?.className?.includes?.("note-lane")) return;
-    const pianoRect = piano.getBoundingClientRect();
-    const startX = down.clientX,
-      startY = down.clientY;
-    let moved = false,
-      box = null;
-    const onMove = (ev) => {
-      const dx = ev.clientX - startX,
-        dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 6) return;
-      if (!moved) {
-        moved = true;
-        box = document.createElement("div");
-        box.className = "marquee-box";
-        piano.append(box);
-      }
-      const x1 = Math.min(startX, ev.clientX) - pianoRect.left;
-      const y1 = Math.min(startY, ev.clientY) - pianoRect.top;
-      const w = Math.abs(ev.clientX - startX);
-      const h = Math.abs(ev.clientY - startY);
-      box.style.left = `${x1}px`;
-      box.style.top = `${y1}px`;
-      box.style.width = `${w}px`;
-      box.style.height = `${h}px`;
-    };
-    const onUp = (ev) => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      if (box) box.remove();
-      if (!moved) return;
-      dragClickUntil = Date.now() + 200;
-      const left = Math.min(startX, ev.clientX);
-      const right = Math.max(startX, ev.clientX);
-      const top = Math.min(startY, ev.clientY);
-      const bottom = Math.max(startY, ev.clientY);
-      if (!ev.shiftKey) selectedNotes.clear();
-      noteElements.forEach((el, id) => {
-        const r = el.getBoundingClientRect();
-        if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom)
-          selectedNotes.add(id);
-      });
-      selectedNote = [...selectedNotes].at(-1) || null;
-      render();
-      status(`Selected ${selectedNotes.size} note${selectedNotes.size === 1 ? "" : "s"}.`);
-    };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-  };
-}
-bindPianoMarquee();
-updateVoiceReadouts();
+      updateVoiceReadouts();
     }
     if ($("release-title")) $("release-title").value = data.title;
     if ($("release-genre")) $("release-genre").value = data.genre;
@@ -1503,6 +1498,66 @@ updateVoiceReadouts();
     generating = false;
     render();
   }
+}
+async function composeAudioStem() {
+  const prompt = $("ai-prompt")?.value?.trim?.() || "";
+  if (!prompt) {
+    status("Enter a song prompt first to render an AI Audio Stem.");
+    return;
+  }
+  if ($("compose-audio")?.disabled) return;
+  const bars = Number($("compose-bars")?.value || 4);
+  generating = true;
+  if ($("compose-audio")) $("compose-audio").disabled = true;
+  if ($("compose-song")) $("compose-song").disabled = true;
+  status("Rendering AI audio stem & vocal hook...");
+  try {
+    const data = await jsonFetch("/v2/compose-audio", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, bars }),
+    });
+    if ($("ai-lyrics")) {
+      $("ai-lyrics").textContent = `${data.lyrics}\n\n— Provider: ${data.provider} (${data.bpm} BPM · ${data.key.tonic} ${data.key.scale})`;
+      $("ai-lyrics").hidden = false;
+    }
+    const binary = atob(data.audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    ensureAudio();
+    const decoded = await audio.decodeAudioData(bytes.buffer.slice(0));
+    addAudioRegionFromBuffer(data.title, decoded, 0);
+    selectDockTab("panel-recording");
+    status(
+      `Rendered AI audio stem "${data.title}" (${data.durationSec}s via ${data.provider}) into Audio & Waveforms.`,
+    );
+  } catch (e) {
+    status(e.name === "AbortError" ? "AI audio render timed out." : e.message);
+  } finally {
+    generating = false;
+    render();
+  }
+}
+function selectedTrack() {
+  const c = clip();
+  return (
+    project().tracks.find((t) => t.id === c?.trackId) || project().tracks[0]
+  );
+}
+function syncTrackEqControls() {
+  const t = selectedTrack();
+  if (!t) return;
+  const eq = t.eq || { low: 0, mid: 0, high: 0 };
+  if ($("eq-track-label")) $("eq-track-label").textContent = `Track EQ (${t.name})`;
+  for (const band of ["low", "mid", "high"]) {
+    if ($(`eq-${band}`)) $(`eq-${band}`).value = eq[band] || 0;
+    if ($(`eq-${band}-val`))
+      $(`eq-${band}-val`).textContent = `${eq[band] > 0 ? "+" : ""}${eq[band] || 0} dB`;
+  }
+  if ($("master-limiter"))
+    $("master-limiter").setAttribute("aria-pressed", String(limiterEnabled));
+  if ($("limiter-threshold-val"))
+    $("limiter-threshold-val").textContent = `${limiterThreshold} dB`;
 }
 function updateFxControls() {
   if ($("fx-reverb")) $("fx-reverb").value = Math.round(fxParams.reverb * 100);
@@ -1715,7 +1770,18 @@ function ensureAudio() {
     reverbSend.connect(convolver);
     convolver.connect(analyser);
   }
-  analyser.connect(audio.destination);
+  if (audio.createDynamicsCompressor) {
+    limiterNode = audio.createDynamicsCompressor();
+    limiterNode.threshold.value = limiterEnabled ? limiterThreshold : 0;
+    limiterNode.knee.value = 4;
+    limiterNode.ratio.value = limiterEnabled ? 12 : 1;
+    limiterNode.attack.value = 0.003;
+    limiterNode.release.value = 0.12;
+    analyser.connect(limiterNode);
+    limiterNode.connect(audio.destination);
+  } else {
+    analyser.connect(audio.destination);
+  }
 }
 function triggerDrum(ctx, destination, pitch, velocity, volume, panVal, time) {
   const amp = ((volume * velocity) / 127) * 0.48;
@@ -1962,42 +2028,59 @@ function toggleBridge() {
     bridgeSocket = null;
     bridgeConnected = false;
     $("bridge-status").textContent = "Disconnected";
-    $("bridge-connect").textContent = "Connect Bridge";
+    $("bridge-connect").textContent = "Join Jam Room";
     $("bridge-connect").setAttribute("aria-pressed", "false");
     $("bridge-sync").disabled = true;
-    status("Native bridge disconnected.");
+    if ($("bridge-share-project")) $("bridge-share-project").disabled = true;
+    status("Left Jam Room / Native bridge disconnected.");
     return;
   }
   if (!globalThis.WebSocket) {
     status("WebSocket bridge is not supported in this environment.");
     return;
   }
+  const room = ($("bridge-room")?.value?.trim?.() || "default").replace(
+    /[^a-zA-Z0-9_-]/g,
+    "",
+  ) || "default";
   try {
-    const ws = new globalThis.WebSocket(bridgeUrl);
+    const ws = new globalThis.WebSocket(
+      `${bridgeUrl}?room=${encodeURIComponent(room)}`,
+    );
     bridgeSocket = ws;
-    $("bridge-status").textContent = "Connecting...";
+    $("bridge-status").textContent = `Joining ${room}...`;
     ws.onopen = () => {
       bridgeConnected = true;
-      $("bridge-status").textContent = "Connected · 0 plugins";
-      $("bridge-connect").textContent = "Disconnect Bridge";
+      $("bridge-status").textContent = `Room ${room} · 1 peer`;
+      $("bridge-connect").textContent = "Leave Room";
       $("bridge-connect").setAttribute("aria-pressed", "true");
       $("bridge-sync").disabled = false;
+      if ($("bridge-share-project")) $("bridge-share-project").disabled = false;
       sendBridge({
         type: "hello",
         role: "studio",
         name: project().name,
-        capabilities: ["midi", "sync", "voice"],
+        capabilities: ["midi", "sync", "voice", "project"],
       });
       sendBridgeVoice();
-      status("Native bridge connected on /v2/bridge.");
+      status(`Joined Jam Room "${room}" on /v2/bridge.`);
     };
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "peers") {
-          const n = msg.pluginCount || 0;
+          const total = msg.connected || 1;
+          const plugins = msg.pluginCount || 0;
           $("bridge-status").textContent =
-            `Connected · ${n} plugin${n === 1 ? "" : "s"}`;
+            `Room ${msg.room || room} · ${total} peer${total === 1 ? "" : "s"} (${plugins} plugin${plugins === 1 ? "" : "s"})`;
+        } else if (msg.type === "project" && msg.project) {
+          const validated = P.migrate(msg.project);
+          edit((p) => Object.assign(p, validated));
+          selectedClip = project().clips[0]?.id || null;
+          render();
+          status(
+            `Synced shared session from ${msg.fromName || "collaborator"} in room "${msg.room || room}".`,
+          );
         } else if (msg.type === "sync" && Number.isInteger(msg.bpm)) {
           if (msg.bpm >= 70 && msg.bpm <= 180 && msg.bpm !== project().bpm) {
             edit((p) => {
@@ -2010,93 +2093,212 @@ function toggleBridge() {
           if (Number.isFinite(msg.resonance)) voiceParams.resonance = msg.resonance;
           if (Number.isFinite(msg.attack)) voiceParams.attack = msg.attack;
           if (Number.isFinite(msg.release)) voiceParams.release = msg.release;
-          $("visualizer").onclick = () => {
-  visualizerMode =
-    visualizerMode === "both"
-      ? "spectrum"
-      : visualizerMode === "spectrum"
-        ? "wave"
-        : "both";
-  status(`Visualizer mode: ${visualizerMode}.`);
-};
-function bindPianoMarquee() {
-  const piano = $("piano");
-  if (!piano) return;
-  piano.onpointerdown = (down) => {
-    if (down.button !== 0 || activeDrag || audition) return;
-    if (!down.target?.className?.includes?.("note-lane")) return;
-    const pianoRect = piano.getBoundingClientRect();
-    const startX = down.clientX,
-      startY = down.clientY;
-    let moved = false,
-      box = null;
-    const onMove = (ev) => {
-      const dx = ev.clientX - startX,
-        dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 6) return;
-      if (!moved) {
-        moved = true;
-        box = document.createElement("div");
-        box.className = "marquee-box";
-        piano.append(box);
-      }
-      const x1 = Math.min(startX, ev.clientX) - pianoRect.left;
-      const y1 = Math.min(startY, ev.clientY) - pianoRect.top;
-      const w = Math.abs(ev.clientX - startX);
-      const h = Math.abs(ev.clientY - startY);
-      box.style.left = `${x1}px`;
-      box.style.top = `${y1}px`;
-      box.style.width = `${w}px`;
-      box.style.height = `${h}px`;
-    };
-    const onUp = (ev) => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      if (box) box.remove();
-      if (!moved) return;
-      dragClickUntil = Date.now() + 200;
-      const left = Math.min(startX, ev.clientX);
-      const right = Math.max(startX, ev.clientX);
-      const top = Math.min(startY, ev.clientY);
-      const bottom = Math.max(startY, ev.clientY);
-      if (!ev.shiftKey) selectedNotes.clear();
-      noteElements.forEach((el, id) => {
-        const r = el.getBoundingClientRect();
-        if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom)
-          selectedNotes.add(id);
-      });
-      selectedNote = [...selectedNotes].at(-1) || null;
-      render();
-      status(`Selected ${selectedNotes.size} note${selectedNotes.size === 1 ? "" : "s"}.`);
-    };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-  };
-}
-bindPianoMarquee();
-updateVoiceReadouts();
+          updateVoiceReadouts();
         }
       } catch {
         // Ignore malformed bridge frames.
       }
     };
     ws.onerror = () => {
-      status("Could not connect to native bridge at /v2/bridge.");
+      status("Could not connect to Jam Room / native bridge at /v2/bridge.");
     };
     ws.onclose = () => {
       if (bridgeSocket === ws) {
         bridgeSocket = null;
         bridgeConnected = false;
         $("bridge-status").textContent = "Disconnected";
-        $("bridge-connect").textContent = "Connect Bridge";
+        $("bridge-connect").textContent = "Join Jam Room";
         $("bridge-connect").setAttribute("aria-pressed", "false");
         $("bridge-sync").disabled = true;
+        if ($("bridge-share-project")) $("bridge-share-project").disabled = true;
       }
     };
   } catch {
     bridgeSocket = null;
-    status("Could not open native bridge connection.");
+    status("Could not open Jam Room connection.");
   }
+}
+function connectTrackEq(ctx, sourceNode, eq, destination) {
+  if (!eq || (!eq.low && !eq.mid && !eq.high) || !ctx.createBiquadFilter) {
+    sourceNode.connect(destination);
+    return [];
+  }
+  const low = ctx.createBiquadFilter();
+  low.type = "lowshelf";
+  low.frequency.value = 220;
+  low.gain.value = eq.low || 0;
+  const mid = ctx.createBiquadFilter();
+  mid.type = "peaking";
+  mid.frequency.value = 1200;
+  mid.Q.value = 1;
+  mid.gain.value = eq.mid || 0;
+  const high = ctx.createBiquadFilter();
+  high.type = "highshelf";
+  high.frequency.value = 4500;
+  high.gain.value = eq.high || 0;
+  sourceNode.connect(low);
+  low.connect(mid);
+  mid.connect(high);
+  high.connect(destination);
+  return [low, mid, high];
+}
+function triggerInstrument(ctx, destination, t, n, time, duration) {
+  const freq = 440 * 2 ** ((n.pitch - 69) / 12);
+  const end = time + Math.max(0.02, duration);
+  const peak = ((t.volume * n.velocity) / 127) * 0.25;
+  const pan = ctx.createStereoPanner();
+  pan.pan.value = t.pan;
+  const eqNodes = connectTrackEq(ctx, pan, t.eq, destination);
+  const cleanup = (nodes) => {
+    nodes.forEach((node) => node?.disconnect?.());
+    pan.disconnect();
+    eqNodes.forEach((node) => node?.disconnect?.());
+  };
+
+  if (t.wave === "sampler" && trackSamples.has(t.id) && ctx.createBufferSource) {
+    const src = ctx.createBufferSource();
+    const g = ctx.createGain();
+    src.buffer = trackSamples.get(t.id);
+    if (src.playbackRate) src.playbackRate.value = 2 ** ((n.pitch - 60) / 12);
+    g.gain.setValueAtTime(peak * 2.2, time);
+    g.gain.linearRampToValueAtTime(0, end + 0.08);
+    src.connect(g);
+    g.connect(pan);
+    src.start(time);
+    src.stop(end + 0.09);
+    if (ctx === audio) voices.add(src);
+    src.onended = () => {
+      voices.delete(src);
+      cleanup([src, g]);
+    };
+    return;
+  }
+
+  if (["piano", "rhodes", "bass808", "guitar"].includes(t.wave)) {
+    const g = ctx.createGain();
+    const filter = ctx.createBiquadFilter?.();
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    if (t.wave === "piano") {
+      osc1.type = "triangle";
+      osc2.type = "sine";
+      osc1.frequency.value = freq;
+      osc2.frequency.value = freq * 2;
+      g.gain.setValueAtTime(0, time);
+      g.gain.linearRampToValueAtTime(peak * 1.3, time + 0.004);
+      g.gain.linearRampToValueAtTime(peak * 0.45, time + Math.min(0.18, duration));
+      g.gain.linearRampToValueAtTime(0, end + 0.06);
+      if (filter) {
+        filter.type = "lowpass";
+        filter.frequency.value = Math.min(voiceParams.cutoff, 3800);
+      }
+    } else if (t.wave === "rhodes") {
+      osc1.type = "sine";
+      osc2.type = "sine";
+      osc1.frequency.value = freq;
+      osc2.frequency.value = freq * 4;
+      g.gain.setValueAtTime(0, time);
+      g.gain.linearRampToValueAtTime(peak * 1.15, time + 0.006);
+      g.gain.linearRampToValueAtTime(peak * 0.55, time + Math.min(0.14, duration));
+      g.gain.linearRampToValueAtTime(0, end + 0.12);
+      if (filter) {
+        filter.type = "lowpass";
+        filter.frequency.value = Math.min(voiceParams.cutoff, 2800);
+      }
+    } else if (t.wave === "bass808") {
+      osc1.type = "sine";
+      osc2.type = "triangle";
+      if (osc1.frequency.setValueAtTime && osc1.frequency.exponentialRampToValueAtTime) {
+        osc1.frequency.setValueAtTime(Math.min(400, freq * 2.1), time);
+        osc1.frequency.exponentialRampToValueAtTime(Math.max(24, freq), time + 0.045);
+      } else {
+        osc1.frequency.value = freq;
+      }
+      osc2.frequency.value = freq;
+      g.gain.setValueAtTime(0, time);
+      g.gain.linearRampToValueAtTime(peak * 1.5, time + 0.005);
+      g.gain.linearRampToValueAtTime(0, end + 0.08);
+      if (filter) {
+        filter.type = "lowpass";
+        filter.frequency.value = Math.min(voiceParams.cutoff, 900);
+      }
+    } else {
+      osc1.type = "sawtooth";
+      osc2.type = "triangle";
+      osc1.frequency.value = freq;
+      osc2.frequency.value = freq * 1.003;
+      g.gain.setValueAtTime(0, time);
+      g.gain.linearRampToValueAtTime(peak * 1.1, time + 0.003);
+      g.gain.linearRampToValueAtTime(0, end + 0.05);
+      if (filter) {
+        filter.type = "lowpass";
+        if (filter.frequency.setValueAtTime && filter.frequency.exponentialRampToValueAtTime) {
+          filter.frequency.setValueAtTime(Math.min(voiceParams.cutoff, 4200), time);
+          filter.frequency.exponentialRampToValueAtTime(520, end);
+        } else {
+          filter.frequency.value = 1800;
+        }
+      }
+    }
+    const g2 = ctx.createGain();
+    g2.gain.value = t.wave === "rhodes" ? 0.14 : 0.3;
+    if (filter) {
+      osc1.connect(filter);
+      osc2.connect(g2);
+      g2.connect(filter);
+      filter.connect(g);
+    } else {
+      osc1.connect(g);
+      osc2.connect(g2);
+      g2.connect(g);
+    }
+    g.connect(pan);
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(end + 0.12);
+    osc2.stop(end + 0.12);
+    if (ctx === audio) {
+      voices.add(osc1);
+      voices.add(osc2);
+    }
+    osc1.onended = () => {
+      voices.delete(osc1);
+      voices.delete(osc2);
+      cleanup([osc1, osc2, g2, filter, g]);
+    };
+    return;
+  }
+
+  const osc = ctx.createOscillator(),
+    filter = ctx.createBiquadFilter?.(),
+    gain = ctx.createGain(),
+    attack = Math.min(voiceParams.attack, Math.max(0.005, duration * 0.4)),
+    release = Math.min(voiceParams.release, Math.max(0.015, duration * 0.5));
+  osc.type = ["sine", "triangle", "sawtooth", "square"].includes(t.wave)
+    ? t.wave
+    : "sine";
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0, time);
+  gain.gain.linearRampToValueAtTime(peak, time + attack);
+  gain.gain.setValueAtTime(peak * 0.8, Math.max(time + attack, end - release));
+  gain.gain.linearRampToValueAtTime(0, end);
+  if (filter) {
+    filter.type = "lowpass";
+    filter.frequency.value = voiceParams.cutoff;
+    filter.Q.value = voiceParams.resonance;
+    osc.connect(filter);
+    filter.connect(gain);
+  } else {
+    osc.connect(gain);
+  }
+  gain.connect(pan);
+  osc.start(time);
+  osc.stop(end);
+  if (ctx === audio) voices.add(osc);
+  osc.onended = () => {
+    voices.delete(osc);
+    cleanup([osc, filter, gain]);
+  };
 }
 function voice(t, n, time, duration) {
   if (!t.volume) return;
@@ -2116,42 +2318,7 @@ function voice(t, n, time, duration) {
     triggerDrum(audio, master, n.pitch, n.velocity, t.volume, t.pan, time);
     return;
   }
-  const osc = audio.createOscillator(),
-    filter = audio.createBiquadFilter?.(),
-    gain = audio.createGain(),
-    pan = audio.createStereoPanner(),
-    attack = Math.min(voiceParams.attack, Math.max(0.005, duration * 0.4)),
-    release = Math.min(voiceParams.release, Math.max(0.015, duration * 0.5)),
-    end = time + Math.max(0.02, duration),
-    peak = ((t.volume * n.velocity) / 127) * 0.25;
-  osc.type = t.wave;
-  osc.frequency.value = 440 * 2 ** ((n.pitch - 69) / 12);
-  pan.pan.value = t.pan;
-  gain.gain.setValueAtTime(0, time);
-  gain.gain.linearRampToValueAtTime(peak, time + attack);
-  gain.gain.setValueAtTime(peak * 0.8, Math.max(time + attack, end - release));
-  gain.gain.linearRampToValueAtTime(0, end);
-  if (filter) {
-    filter.type = "lowpass";
-    filter.frequency.value = voiceParams.cutoff;
-    filter.Q.value = voiceParams.resonance;
-    osc.connect(filter);
-    filter.connect(gain);
-  } else {
-    osc.connect(gain);
-  }
-  gain.connect(pan);
-  pan.connect(master);
-  osc.start(time);
-  osc.stop(end);
-  voices.add(osc);
-  osc.onended = () => {
-    voices.delete(osc);
-    osc.disconnect();
-    filter?.disconnect();
-    gain.disconnect();
-    pan.disconnect();
-  };
+  triggerInstrument(audio, master, t, n, time, duration);
 }
 async function previewPitch(pitch) {
   try {
@@ -2456,6 +2623,7 @@ function loadData(data) {
   selectedNotes.clear();
   audition = false;
   render();
+  restorePersistedAudioBuffers();
 }
 $("load").onclick = () => {
   try {
@@ -2535,6 +2703,12 @@ $("midi-output").onchange = () => {
 };
 $("load-preset").onclick = () => loadPreset($("preset-select").value);
 $("bridge-connect").onclick = toggleBridge;
+$("bridge-share-project").onclick = () => {
+  if (sendBridge({ type: "project", project: project() })) {
+    const room = $("bridge-room")?.value?.trim?.() || "default";
+    status(`Shared current session to Jam Room "${room}".`);
+  }
+};
 $("bridge-sync").onclick = () => {
   if (sendBridgeSync(playing ? "play" : "stop", project().loop.startTick))
     status(`Sent DAW sync pulse (${project().bpm} BPM).`);
@@ -2547,71 +2721,7 @@ for (const [el, key] of [
 ]) {
   $(el).oninput = $(el).onchange = () => {
     voiceParams[key] = Number($(el).value);
-    $("visualizer").onclick = () => {
-  visualizerMode =
-    visualizerMode === "both"
-      ? "spectrum"
-      : visualizerMode === "spectrum"
-        ? "wave"
-        : "both";
-  status(`Visualizer mode: ${visualizerMode}.`);
-};
-function bindPianoMarquee() {
-  const piano = $("piano");
-  if (!piano) return;
-  piano.onpointerdown = (down) => {
-    if (down.button !== 0 || activeDrag || audition) return;
-    if (!down.target?.className?.includes?.("note-lane")) return;
-    const pianoRect = piano.getBoundingClientRect();
-    const startX = down.clientX,
-      startY = down.clientY;
-    let moved = false,
-      box = null;
-    const onMove = (ev) => {
-      const dx = ev.clientX - startX,
-        dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 6) return;
-      if (!moved) {
-        moved = true;
-        box = document.createElement("div");
-        box.className = "marquee-box";
-        piano.append(box);
-      }
-      const x1 = Math.min(startX, ev.clientX) - pianoRect.left;
-      const y1 = Math.min(startY, ev.clientY) - pianoRect.top;
-      const w = Math.abs(ev.clientX - startX);
-      const h = Math.abs(ev.clientY - startY);
-      box.style.left = `${x1}px`;
-      box.style.top = `${y1}px`;
-      box.style.width = `${w}px`;
-      box.style.height = `${h}px`;
-    };
-    const onUp = (ev) => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      if (box) box.remove();
-      if (!moved) return;
-      dragClickUntil = Date.now() + 200;
-      const left = Math.min(startX, ev.clientX);
-      const right = Math.max(startX, ev.clientX);
-      const top = Math.min(startY, ev.clientY);
-      const bottom = Math.max(startY, ev.clientY);
-      if (!ev.shiftKey) selectedNotes.clear();
-      noteElements.forEach((el, id) => {
-        const r = el.getBoundingClientRect();
-        if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom)
-          selectedNotes.add(id);
-      });
-      selectedNote = [...selectedNotes].at(-1) || null;
-      render();
-      status(`Selected ${selectedNotes.size} note${selectedNotes.size === 1 ? "" : "s"}.`);
-    };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-  };
-}
-bindPianoMarquee();
-updateVoiceReadouts();
+    updateVoiceReadouts();
     sendBridgeVoice();
   };
 }
@@ -2816,6 +2926,59 @@ $("import-midi").onchange = async (e) => {
   }
 };
 $("compose-song").onclick = composeSong;
+$("compose-audio").onclick = composeAudioStem;
+$("load-sample").onchange = async (e) => {
+  try {
+    const file = e.target.files[0];
+    if (!file) return;
+    const t = selectedTrack();
+    if (!t) return;
+    ensureAudio();
+    const decoded = await audio.decodeAudioData(await file.arrayBuffer());
+    trackSamples.set(t.id, decoded);
+    edit((p) => {
+      const target = p.tracks.find((x) => x.id === t.id);
+      if (target) target.wave = "sampler";
+    });
+    status(`Loaded one-shot sample "${file.name}" onto ${t.name} (Custom Sampler).`);
+  } catch {
+    status("Could not decode custom sample file.");
+  } finally {
+    e.target.value = "";
+  }
+};
+for (const band of ["low", "mid", "high"]) {
+  $(`eq-${band}`).oninput = $(`eq-${band}`).onchange = () => {
+    const t = selectedTrack();
+    if (!t) return;
+    const val = Number($(`eq-${band}`).value);
+    edit((p) => {
+      const target = p.tracks.find((x) => x.id === t.id);
+      if (target) {
+        target.eq = { low: 0, mid: 0, high: 0, ...(target.eq || {}) };
+        target.eq[band] = val;
+      }
+    });
+  };
+}
+$("master-limiter").onclick = () => {
+  limiterEnabled = !limiterEnabled;
+  if (limiterNode) {
+    limiterNode.threshold.value = limiterEnabled ? limiterThreshold : 0;
+    limiterNode.ratio.value = limiterEnabled ? 12 : 1;
+  }
+  syncTrackEqControls();
+  status(
+    limiterEnabled
+      ? `Master bus limiter enabled (${limiterThreshold} dB).`
+      : "Master bus limiter bypassed.",
+  );
+};
+$("limiter-threshold").oninput = $("limiter-threshold").onchange = () => {
+  limiterThreshold = Number($("limiter-threshold").value);
+  if (limiterNode && limiterEnabled) limiterNode.threshold.value = limiterThreshold;
+  syncTrackEqControls();
+};
 $("fx-reverb").oninput = $("fx-reverb").onchange = () => {
   fxParams.reverb = Number($("fx-reverb").value) / 100;
   updateFxControls();
@@ -3102,3 +3265,6 @@ updateVoiceReadouts();
 updateFxControls();
 render();
 connect();
+if (globalThis.navigator?.serviceWorker?.register) {
+  globalThis.navigator.serviceWorker.register("./sw.js").catch(() => {});
+}

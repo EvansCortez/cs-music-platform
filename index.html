@@ -3,8 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#267967" />
+    <link rel="manifest" href="manifest.json" />
     <title>CS Music Platform | Session Studio</title>
-    <link rel="stylesheet" href="studio.css?v=9" />
+    <link rel="stylesheet" href="studio.css?v=10" />
   </head>
   <body>
     <header class="app-header">
@@ -326,7 +328,11 @@
           <button id="compose-song" type="button" class="primary" disabled>
             Compose Full Song
           </button>
+          <button id="compose-audio" type="button" disabled>
+            Render AI Audio Stem
+          </button>
         </div>
+        <pre id="ai-lyrics" class="ai-lyrics" hidden></pre>
         <div class="ai-tools">
           <label
             >Style<select id="style">
@@ -372,9 +378,22 @@
           hidden
         >
         <div class="section-heading">
-          <h2 id="bridge-heading">Native Bridge &amp; Plugin Synth Voice</h2>
+          <h2 id="bridge-heading">
+            Synth, Mastering EQ/Limiter &amp; Collaborative Jam Room
+          </h2>
           <span id="bridge-status">Disconnected</span>
-          <button id="bridge-connect" type="button">Connect Bridge</button>
+          <label
+            >Room<input
+              id="bridge-room"
+              type="text"
+              value="studio-1"
+              maxlength="32"
+              aria-label="Jam room ID"
+          /></label>
+          <button id="bridge-connect" type="button">Join Jam Room</button>
+          <button id="bridge-share-project" type="button" disabled>
+            Share Session
+          </button>
           <button id="bridge-sync" type="button" disabled>Send DAW Sync</button>
         </div>
         <div class="bridge-tools">
@@ -443,6 +462,62 @@
               step="2"
               value="12"
             /><output id="fx-delay-val">12%</output></label
+          >
+          <label class="file-button"
+            >Load One-Shot Sample<input
+              id="load-sample"
+              type="file"
+              accept="audio/*,.wav"
+          /></label>
+        </div>
+        <div class="mastering-tools">
+          <span class="rack-label" id="eq-track-label">Track EQ (Lead)</span>
+          <label
+            >Low
+            <input
+              id="eq-low"
+              type="range"
+              min="-12"
+              max="12"
+              step="1"
+              value="0"
+            /><output id="eq-low-val">0 dB</output></label
+          >
+          <label
+            >Mid
+            <input
+              id="eq-mid"
+              type="range"
+              min="-12"
+              max="12"
+              step="1"
+              value="0"
+            /><output id="eq-mid-val">0 dB</output></label
+          >
+          <label
+            >High
+            <input
+              id="eq-high"
+              type="range"
+              min="-12"
+              max="12"
+              step="1"
+              value="0"
+            /><output id="eq-high-val">0 dB</output></label
+          >
+          <button id="master-limiter" type="button" aria-pressed="true">
+            Master Limiter
+          </button>
+          <label
+            >Threshold
+            <input
+              id="limiter-threshold"
+              type="range"
+              min="-24"
+              max="0"
+              step="1"
+              value="-6"
+            /><output id="limiter-threshold-val">-6 dB</output></label
           >
         </div>
         </section>
@@ -563,7 +638,7 @@
         </div>
       </footer>
     </main>
-    <script src="project.js?v=9"></script>
-    <script src="studio.js?v=9"></script>
+    <script src="project.js?v=10"></script>
+    <script src="studio.js?v=10"></script>
   </body>
 </html>
