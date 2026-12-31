@@ -1,15 +1,19 @@
+import base64
 from random import Random
 from typing import List, Literal, Optional
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 import bridge
+import composer
+import ingest_midi
 import markov
+import platforms
 import v2_generate
-from v2_schema import GenerateRequest, GenerateResponse
+from v2_schema import GenerateRequest, GenerateResponse, Key, MAX_SEED
 
 V2_MAX_BODY_BYTES = v2_generate.MAX_BODY_BYTES
 
@@ -37,6 +41,21 @@ class GeneratePatternResponse(BaseModel):
     bpm: int
     grid: List[List[int]]
     model: str
+
+
+class ComposeRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=400)
+    bars: int = Field(default=4, ge=1, le=8)
+    seed: Optional[int] = Field(default=None, ge=0, le=MAX_SEED)
+    bpm: Optional[int] = Field(default=None, ge=70, le=180)
+    key: Optional[Key] = None
+
+
+class IngestMidiRequest(BaseModel):
+    filename: str = Field(default="imported.mid", max_length=128)
+    dataBase64: str = Field(..., min_length=8)
+    style: StyleName = "balanced"
+    maxBars: int = Field(default=8, ge=1, le=8)
 
 
 app = FastAPI(title="CS Music Platform AI Backend")
@@ -89,6 +108,51 @@ def generate_v2(payload: GenerateRequest):
 @app.get("/v2/capabilities")
 def capabilities_v2():
     return v2_generate.capabilities()
+
+
+@app.post("/v2/compose")
+def compose_v2(payload: ComposeRequest):
+    key_dict = payload.key.model_dump() if payload.key else None
+    return composer.compose(
+        prompt=payload.prompt,
+        bars=payload.bars,
+        seed=payload.seed,
+        bpm=payload.bpm,
+        key=key_dict,
+    )
+
+
+@app.post("/v2/ingest-midi")
+def ingest_midi_v2(payload: IngestMidiRequest):
+    try:
+        raw = base64.b64decode(payload.dataBase64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 MIDI payload.")
+    if len(raw) > V2_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="MIDI file exceeds 1 MiB limit.")
+    try:
+        prefix = payload.filename.rsplit(".", 1)[0] or "midi"
+        return ingest_midi.ingest_midi_bytes(
+            raw,
+            name_prefix=prefix,
+            style=payload.style,
+            max_bars=payload.maxBars,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/v2/platforms")
+def platforms_status():
+    return platforms.platform_status()
+
+
+@app.get("/v2/platforms/search")
+def platforms_search(q: str = Query(..., min_length=1, max_length=120), limit: int = Query(default=6, ge=1, le=15)):
+    try:
+        return platforms.search_apple_music(q, limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Catalog search failed: {exc}")
 
 
 @app.get("/v2/bridge/status")

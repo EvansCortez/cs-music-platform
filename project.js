@@ -985,6 +985,115 @@
     }
     return out;
   }
+  function applyComposition(p, comp) {
+    if (!comp || !Array.isArray(comp.tracks) || !Array.isArray(comp.clips))
+      throw new Error("Invalid AI composition.");
+    const trackIdMap = new Map();
+    p.name = String(comp.title || "AI Composition").slice(0, 64);
+    p.bpm = Math.max(70, Math.min(180, Math.round(comp.bpm || 120)));
+    p.style = styles.includes(comp.style) ? comp.style : "balanced";
+    if (comp.key?.tonic && comp.key?.scale) p.key = copy(comp.key);
+    const lengthTicks = Math.max(
+      BAR,
+      Math.min(p.lengthTicks, Number(comp.lengthTicks) || 4 * BAR),
+    );
+    p.loop = { startTick: 0, endTick: lengthTicks };
+    p.tracks = comp.tracks.slice(0, 15).map((t) => {
+      const nextId = id();
+      trackIdMap.set(t.id, nextId);
+      return {
+        id: nextId,
+        name: String(t.name || "Track").slice(0, 64),
+        role: roles.includes(t.role) ? t.role : "other",
+        wave: ["sine", "triangle", "sawtooth", "square"].includes(t.wave)
+          ? t.wave
+          : "sine",
+        pitch: Number.isInteger(t.pitch) ? Math.max(0, Math.min(127, t.pitch)) : 60,
+        color: /^#[0-9a-f]{6}$/i.test(t.color || "") ? t.color : "#54cbb1",
+        volume: Number.isFinite(t.volume) ? Math.max(0, Math.min(1, t.volume)) : 0.7,
+        muted: Boolean(t.muted),
+        solo: Boolean(t.solo),
+        pan: Number.isFinite(t.pan) ? Math.max(-1, Math.min(1, t.pan)) : 0,
+      };
+    });
+    p.clips = comp.clips
+      .filter((c) => trackIdMap.has(c.trackId))
+      .map((c) => ({
+        id: id(),
+        trackId: trackIdMap.get(c.trackId),
+        name: String(c.name || "Clip").slice(0, 64),
+        startTick: Math.max(0, Math.min(p.lengthTicks - BAR, Number(c.startTick) || 0)),
+        lengthTicks: Math.max(BAR, Math.min(p.lengthTicks, Number(c.lengthTicks) || lengthTicks)),
+        notes: (c.notes || []).map((n) => ({
+          id: id(),
+          pitch: Math.max(0, Math.min(127, Math.round(n.pitch))),
+          startTick: Math.max(0, Math.round(n.startTick)),
+          durationTicks: Math.max(1, Math.round(n.durationTicks)),
+          velocity: Math.max(1, Math.min(127, Math.round(n.velocity || 90))),
+        })),
+      }));
+    return validate(p);
+  }
+  function applyImportedMidi(p, ingested) {
+    if (!ingested || !Array.isArray(ingested.clips) || !ingested.clips.length)
+      throw new Error("MIDI file contained no playable note tracks.");
+    p.bpm = Math.max(70, Math.min(180, Math.round(ingested.bpm || 120)));
+    if (ingested.key?.tonic && ingested.key?.scale) p.key = copy(ingested.key);
+    p.tracks = [];
+    p.clips = [];
+    let maxEnd = BAR;
+    ingested.clips.slice(0, 15).forEach((c) => {
+      const { track, clip } = addTrack(p, c.role || "other");
+      track.name = String(c.name || track.name).slice(0, 64);
+      clip.name = track.name;
+      clip.startTick = 0;
+      clip.lengthTicks = Math.max(
+        BAR,
+        Math.min(p.lengthTicks, Number(c.lengthTicks) || BAR),
+      );
+      clip.notes = (c.notes || []).map(([pitch, startTick, durationTicks, velocity]) => ({
+        id: id(),
+        pitch,
+        startTick,
+        durationTicks,
+        velocity,
+      }));
+      maxEnd = Math.max(maxEnd, clip.lengthTicks);
+    });
+    p.loop = { startTick: 0, endTick: Math.min(p.lengthTicks, maxEnd) };
+    return validate(p);
+  }
+  function releaseManifest(p, release = {}) {
+    const meta = sessionMeta(p);
+    return {
+      format: "cs-music-platform-release-v1",
+      createdAt: new Date().toISOString(),
+      release: {
+        title: (release.title || p.name || "Untitled Release").slice(0, 128),
+        artist: (release.artist || "Independent Artist").slice(0, 128),
+        album: (release.album || "Single").slice(0, 128),
+        genre: (release.genre || p.style || "Electronic").slice(0, 64),
+        explicit: Boolean(release.explicit),
+        credits: (release.credits || "Produced in CS Music Platform").slice(0, 256),
+        referenceTrack: release.referenceTrack || null,
+      },
+      audio: {
+        format: "WAV (16-bit PCM Stereo)",
+        sampleRate: 44100,
+        bpm: meta.bpm,
+        key: meta.key,
+        timeSignature: meta.timeSignature,
+        durationSec: meta.durationSec,
+      },
+      distributionTargets: [
+        "Apple Music (via DistroKid / TuneCore / CD Baby)",
+        "Spotify (via DistroKid / TuneCore / CD Baby)",
+        "SoundCloud",
+        "YouTube Music",
+      ],
+      tracks: p.tracks.map((t) => ({ name: t.name, role: t.role, wave: t.wave })),
+    };
+  }
   const api = {
     PPQ,
     BAR,
@@ -993,6 +1102,9 @@
     presets,
     patternLibrary,
     applyPreset,
+    applyComposition,
+    applyImportedMidi,
+    releaseManifest,
     addTrack,
     create,
     validate,

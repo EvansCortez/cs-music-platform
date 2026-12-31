@@ -721,3 +721,67 @@ test("Phase 2 upgrades: seed input, AI diff summary, and 3-take A/B/C switching"
   assert.equal(app.run("activeTakeIndex"), 1);
   assert.equal(app.run("candidate.clip.notes[0].pitch"), note.pitch + 2);
 });
+
+test("AI Song Composer, QWERTY musical typing, DSP drums, FX, and visualizer mode work", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  // QWERTY musical typing plays & Shift-records a note into active clip
+  app.elements.get("qwerty-keys").onclick();
+  assert.equal(app.run("qwertyEnabled"), true);
+  app.run(
+    'handleKeydown({ key: "a", shiftKey: true, target: { tagName: "BODY" }, preventDefault() {} })',
+  );
+  assert.equal(app.run("clip().notes.length"), 1);
+  assert.equal(app.run("clip().notes[0].pitch"), 60);
+
+  // Visualizer mode cycles both -> spectrum -> wave -> both
+  app.elements.get("visualizer").onclick();
+  assert.equal(app.run("visualizerMode"), "spectrum");
+  app.elements.get("visualizer").onclick();
+  assert.equal(app.run("visualizerMode"), "wave");
+
+  // Master FX reverb & delay update state cleanly
+  app.elements.get("fx-reverb").value = 50;
+  app.elements.get("fx-reverb").oninput();
+  assert.equal(app.run("fxParams.reverb"), 0.5);
+
+  // AI Song Composer calls /v2/compose and loads a 4-track song with drums
+  app.context.fetch = async (url) => {
+    if (url.endsWith("/v2/compose")) {
+      return {
+        ok: true,
+        json: async () => ({
+          title: "Neon House",
+          genre: "house",
+          style: "beat",
+          bpm: 124,
+          key: { tonic: "A", scale: "minor" },
+          bars: 4,
+          lengthTicks: 4 * P.BAR,
+          fx: { reverb: 0.22, delay: 0.24, cutoff: 5800 },
+          tracks: [
+            { id: "t-drums", name: "Drums", role: "drums", wave: "square", pitch: 36, color: "#89b5e8", volume: 0.8 },
+          ],
+          clips: [
+            {
+              id: "c-drums",
+              trackId: "t-drums",
+              name: "Drums - Neon House",
+              startTick: 0,
+              lengthTicks: 4 * P.BAR,
+              notes: [{ id: "d1", pitch: 36, startTick: 0, durationTicks: 120, velocity: 112 }],
+            },
+          ],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ platforms: [] }) };
+  };
+  app.context.document.getElementById("ai-prompt").value = "energetic house club groove";
+  app.context.document.getElementById("compose-bars").value = "4";
+  await app.run("composeSong()");
+  assert.equal(app.run("project().name"), "Neon House");
+  assert.equal(app.run("project().bpm"), 124);
+  assert.equal(app.run("project().tracks[0].role"), "drums");
+  assert.equal(app.run("voiceParams.cutoff"), 5800);
+});

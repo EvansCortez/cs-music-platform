@@ -328,3 +328,54 @@ test("addTrack appends a validated track and initial clip up to the 15-track lim
   assert.equal(clip.trackId, track.id);
   assert.doesNotThrow(() => P.validate(p));
 });
+
+test("applyComposition, applyImportedMidi, and releaseManifest produce valid data", () => {
+  const h = new P.History(P.create());
+  h.edit((p) =>
+    P.applyComposition(p, {
+      title: "Midnight Lo-Fi",
+      style: "ambient",
+      bpm: 84,
+      key: { tonic: "F", scale: "minor" },
+      lengthTicks: 4 * P.BAR,
+      tracks: [
+        { id: "t1", name: "Drums", role: "drums", wave: "square", pitch: 36, color: "#89b5e8", volume: 0.7 },
+      ],
+      clips: [
+        {
+          id: "c1",
+          trackId: "t1",
+          name: "Drums - Midnight Lo-Fi",
+          startTick: 0,
+          lengthTicks: 4 * P.BAR,
+          notes: [{ id: "d1", pitch: 36, startTick: 0, durationTicks: 120, velocity: 110 }],
+        },
+      ],
+    }),
+  );
+  assert.equal(h.project.name, "Midnight Lo-Fi");
+  assert.equal(h.project.bpm, 84);
+  assert.equal(h.project.tracks[0].role, "drums");
+  assert.equal(h.project.loop.endTick, 4 * P.BAR);
+
+  const manifest = P.releaseManifest(h.project, {
+    title: "Midnight Lo-Fi",
+    artist: "DJ Neon",
+    genre: "Lo-Fi",
+    explicit: false,
+  });
+  assert.equal(manifest.release.artist, "DJ Neon");
+  assert.equal(manifest.audio.bpm, 84);
+  assert.ok(manifest.distributionTargets.some((t) => /Apple Music/.test(t)));
+  assert.ok(manifest.distributionTargets.some((t) => /Spotify/.test(t)));
+
+  h.edit((p) =>
+    P.applyImportedMidi(p, {
+      bpm: 124,
+      key: { tonic: "A", scale: "minor" },
+      clips: [{ name: "Lead", role: "lead", lengthTicks: P.BAR, notes: [[69, 0, 240, 100]] }],
+    }),
+  );
+  assert.equal(h.project.bpm, 124);
+  assert.equal(h.project.clips[0].notes[0].pitch, 69);
+});

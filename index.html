@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>CS Music Platform | Session Studio</title>
-    <link rel="stylesheet" href="studio.css?v=7" />
+    <link rel="stylesheet" href="studio.css?v=8" />
   </head>
   <body>
     <header class="app-header">
@@ -24,6 +24,12 @@
             type="file"
             accept=".json,application/json"
         /></label>
+        <label class="file-button"
+          >Import MIDI<input
+            id="import-midi"
+            type="file"
+            accept=".mid,.midi,audio/midi"
+        /></label>
         <button id="export-midi">Export MIDI</button>
         <button id="export-stems">Export Stems</button>
         <button id="export-wav">Export WAV</button>
@@ -40,6 +46,14 @@
           title="Metronome click track"
         >
           Click
+        </button>
+        <button
+          id="qwerty-keys"
+          type="button"
+          aria-pressed="false"
+          title="Play notes with computer keyboard (A-K = C4-C5)"
+        >
+          Keys
         </button>
         <output id="position" aria-label="Bar beat step">1.1.1</output>
         <label
@@ -69,6 +83,7 @@
         <label
           >Cycle<select id="loop">
             <option value="song">8 bars</option>
+            <option value="4bars">4 bars</option>
             <option value="2bars">2 bars</option>
             <option value="bar">Bar 1</option>
           </select></label
@@ -80,6 +95,12 @@
           </select>
         </div>
         <div class="output">
+          <canvas
+            id="visualizer"
+            width="136"
+            height="28"
+            aria-label="Live audio oscilloscope"
+          ></canvas>
           <label
             >Master<input
               id="master-volume"
@@ -158,7 +179,7 @@
             aria-selected="false"
             aria-controls="panel-ai"
           >
-            AI Variations
+            AI Studio
           </button>
           <button
             id="tab-bridge"
@@ -168,7 +189,17 @@
             aria-selected="false"
             aria-controls="panel-bridge"
           >
-            Native Bridge &amp; Synth
+            Synth, FX &amp; Bridge
+          </button>
+          <button
+            id="tab-release"
+            class="dock-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-release"
+          >
+            Release &amp; Platforms
           </button>
         </div>
         <section
@@ -273,9 +304,28 @@
           hidden
         >
         <div class="section-heading">
-          <h2 id="ai-heading">AI Variations</h2>
+          <h2 id="ai-heading">AI Song Composer &amp; Clip Variations</h2>
           <span id="backend-status">Connecting</span
           ><button id="connect">Reconnect</button>
+        </div>
+        <div class="ai-compose-bar">
+          <input
+            id="ai-prompt"
+            type="text"
+            maxlength="400"
+            aria-label="Song prompt"
+            placeholder="Describe a song (e.g. dreamy late-night lo-fi beat in F minor at 84 bpm, energetic house club groove...)"
+          />
+          <label
+            >Length<select id="compose-bars" aria-label="Song length in bars">
+              <option value="2">2 bars</option>
+              <option value="4" selected>4 bars</option>
+              <option value="8">8 bars</option>
+            </select></label
+          >
+          <button id="compose-song" type="button" class="primary" disabled>
+            Compose Full Song
+          </button>
         </div>
         <div class="ai-tools">
           <label
@@ -372,7 +422,131 @@
               value="0.15"
             /><output id="voice-release-val">150 ms</output></label
           >
+          <label
+            >Reverb
+            <input
+              id="fx-reverb"
+              type="range"
+              min="0"
+              max="100"
+              step="2"
+              value="18"
+            /><output id="fx-reverb-val">18%</output></label
+          >
+          <label
+            >Delay
+            <input
+              id="fx-delay"
+              type="range"
+              min="0"
+              max="100"
+              step="2"
+              value="12"
+            /><output id="fx-delay-val">12%</output></label
+          >
         </div>
+        </section>
+        <section
+          id="panel-release"
+          class="release dock-panel"
+          role="tabpanel"
+          aria-labelledby="tab-release"
+          hidden
+        >
+          <div class="section-heading">
+            <h2 id="release-heading">
+              Release Studio ([untitled] Player) &amp; Music Platforms
+            </h2>
+            <span id="release-status">Ready to package</span>
+          </div>
+          <div class="release-grid">
+            <div class="release-card">
+              <div class="release-hero">
+                <div id="release-art" class="release-art">
+                  <span id="release-art-title">Untitled Session</span>
+                  <small id="release-art-artist">Independent Artist</small>
+                </div>
+                <div class="release-fields">
+                  <label
+                    >Title<input
+                      id="release-title"
+                      type="text"
+                      maxlength="128"
+                      placeholder="Track title"
+                  /></label>
+                  <label
+                    >Artist<input
+                      id="release-artist"
+                      type="text"
+                      maxlength="128"
+                      value="Independent Artist"
+                  /></label>
+                  <label
+                    >Album / EP<input
+                      id="release-album"
+                      type="text"
+                      maxlength="128"
+                      value="Single"
+                  /></label>
+                  <label
+                    >Genre<input
+                      id="release-genre"
+                      type="text"
+                      maxlength="64"
+                      value="Electronic"
+                  /></label>
+                  <label
+                    >Credits<input
+                      id="release-credits"
+                      type="text"
+                      maxlength="256"
+                      value="Produced in CS Music Platform"
+                  /></label>
+                  <div class="actions">
+                    <label
+                      ><input id="release-explicit" type="checkbox" />
+                      Explicit</label
+                    >
+                    <label class="file-button"
+                      >Upload Cover<input
+                        id="release-cover-input"
+                        type="file"
+                        accept="image/*"
+                    /></label>
+                  </div>
+                </div>
+              </div>
+              <div class="release-player-row">
+                <button id="render-release" type="button" class="primary">
+                  Render Master Preview
+                </button>
+                <button id="export-release" type="button">
+                  Export Distribution Pack
+                </button>
+                <audio
+                  id="release-player"
+                  controls
+                  aria-label="Master release preview player"
+                ></audio>
+              </div>
+            </div>
+            <div class="platforms-card">
+              <h3>Music Platform Connections</h3>
+              <div id="platform-list" class="platform-list"></div>
+              <h3>Apple Music / iTunes Reference Search</h3>
+              <div class="platform-search">
+                <input
+                  id="platform-search-input"
+                  type="text"
+                  maxlength="120"
+                  aria-label="Search Apple Music catalog"
+                  placeholder="Search song or artist (e.g. Daft Punk, Frank Ocean, SZA)..."
+                />
+                <button id="platform-search-btn" type="button">Search</button>
+              </div>
+              <div id="platform-results" class="platform-results"></div>
+            </div>
+          </div>
         </section>
       </div>
       <footer class="app-footer">
@@ -384,7 +558,7 @@
         </div>
       </footer>
     </main>
-    <script src="project.js?v=7"></script>
-    <script src="studio.js?v=7"></script>
+    <script src="project.js?v=8"></script>
+    <script src="studio.js?v=8"></script>
   </body>
 </html>
