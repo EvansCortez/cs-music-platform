@@ -729,10 +729,16 @@ fieldset input[type="number"] {
 }
 .platform-search {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .platform-search input {
-  flex: 1;
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.platform-search button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .platform-results {
   display: grid;
@@ -983,10 +989,16 @@ label {
 }
 .platform-search {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .platform-search input {
-  flex: 1;
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.platform-search button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .platform-results {
   display: grid;

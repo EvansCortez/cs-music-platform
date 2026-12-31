@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>CS Music Platform | Session Studio</title>
-    <link rel="stylesheet" href="studio.css?v=8" />
+    <link rel="stylesheet" href="studio.css?v=9" />
   </head>
   <body>
     <header class="app-header">
@@ -533,13 +533,18 @@
             <div class="platforms-card">
               <h3>Music Platform Connections</h3>
               <div id="platform-list" class="platform-list"></div>
-              <h3>Apple Music / iTunes Reference Search</h3>
+              <h3>Reference Track Search (Apple Music / Deezer / Spotify)</h3>
               <div class="platform-search">
+                <select id="platform-source" aria-label="Catalog source">
+                  <option value="apple-music">Apple Music</option>
+                  <option value="deezer">Deezer (+ BPM)</option>
+                  <option value="spotify">Spotify (OAuth)</option>
+                </select>
                 <input
                   id="platform-search-input"
                   type="text"
                   maxlength="120"
-                  aria-label="Search Apple Music catalog"
+                  aria-label="Search music catalog"
                   placeholder="Search song or artist (e.g. Daft Punk, Frank Ocean, SZA)..."
                 />
                 <button id="platform-search-btn" type="button">Search</button>
@@ -558,7 +563,7 @@
         </div>
       </footer>
     </main>
-    <script src="project.js?v=8"></script>
-    <script src="studio.js?v=8"></script>
+    <script src="project.js?v=9"></script>
+    <script src="studio.js?v=9"></script>
   </body>
 </html>

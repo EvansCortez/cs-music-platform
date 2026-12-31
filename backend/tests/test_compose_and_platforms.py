@@ -50,7 +50,7 @@ def test_platforms_status_and_search(monkeypatch):
     res = client.get("/v2/platforms")
     assert res.status_code == 200
     ids = {p["id"] for p in res.json()["platforms"]}
-    assert {"apple-music", "spotify", "soundcloud", "youtube-music", "untitled-release"} <= ids
+    assert {"apple-music", "deezer", "spotify", "soundcloud", "youtube-music", "untitled-release"} <= ids
 
     monkeypatch.setattr(
         platforms,
@@ -61,10 +61,12 @@ def test_platforms_status_and_search(monkeypatch):
             "results": [
                 {
                     "id": "123",
+                    "source": "Apple Music",
                     "title": "Blinding Lights",
                     "artist": "The Weeknd",
                     "album": "After Hours",
                     "genre": "R&B/Soul",
+                    "bpm": None,
                     "artworkUrl": "https://example.com/art.jpg",
                     "previewUrl": "https://example.com/prev.m4a",
                     "trackUrl": "https://music.apple.com/123",
@@ -75,6 +77,43 @@ def test_platforms_status_and_search(monkeypatch):
             ],
         },
     )
-    sres = client.get("/v2/platforms/search?q=Blinding+Lights")
+    monkeypatch.setattr(
+        platforms,
+        "search_deezer",
+        lambda q, limit=6: {
+            "source": "deezer",
+            "query": q,
+            "results": [
+                {
+                    "id": "456",
+                    "source": "Deezer",
+                    "title": "One More Time",
+                    "artist": "Daft Punk",
+                    "album": "Discovery",
+                    "genre": "",
+                    "bpm": 123,
+                    "artworkUrl": "https://example.com/dp.jpg",
+                    "previewUrl": "https://example.com/dp.mp3",
+                    "trackUrl": "https://deezer.com/track/456",
+                    "durationMs": 320000,
+                    "releaseDate": "",
+                    "explicit": False,
+                }
+            ],
+        },
+    )
+    sres = client.get("/v2/platforms/search?q=Blinding+Lights&source=apple-music")
     assert sres.status_code == 200
     assert sres.json()["results"][0]["title"] == "Blinding Lights"
+
+    dres = client.get("/v2/platforms/search?q=Daft+Punk&source=deezer")
+    assert dres.status_code == 200
+    assert dres.json()["results"][0]["bpm"] == 123
+
+    # Spotify without env credentials returns clear 400 guidance
+    monkeypatch.delenv("SPOTIFY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("SPOTIFY_CLIENT_SECRET", raising=False)
+    platforms._spotify_token_cache["token"] = None
+    sp_res = client.get("/v2/platforms/search?q=Daft+Punk&source=spotify")
+    assert sp_res.status_code == 400
+    assert "SPOTIFY_CLIENT_ID" in sp_res.json()["detail"]

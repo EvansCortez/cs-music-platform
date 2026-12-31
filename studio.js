@@ -1601,12 +1601,13 @@ async function loadPlatforms() {
 }
 async function searchPlatforms() {
   const q = $("platform-search-input")?.value?.trim?.() || "";
+  const source = $("platform-source")?.value || "apple-music";
   const container = $("platform-results");
   if (!q || !container) return;
-  status(`Searching Apple Music catalog for "${q}"...`);
+  status(`Searching ${source} catalog for "${q}"...`);
   try {
     const data = await jsonFetch(
-      `/v2/platforms/search?q=${encodeURIComponent(q)}&limit=6`,
+      `/v2/platforms/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}&limit=6`,
     );
     container.replaceChildren();
     const items = data.results || [];
@@ -1614,7 +1615,7 @@ async function searchPlatforms() {
       const empty = document.createElement("small");
       empty.textContent = "No matching tracks found.";
       container.append(empty);
-      status("No matching Apple Music reference tracks found.");
+      status("No matching reference tracks found.");
       return;
     }
     items.forEach((item) => {
@@ -1630,8 +1631,13 @@ async function searchPlatforms() {
       meta.className = "ref-meta";
       const title = document.createElement("strong");
       title.textContent = item.title;
+      const details = [
+        item.artist,
+        item.genre || null,
+        item.bpm ? `${item.bpm} BPM` : null,
+      ].filter(Boolean);
       const sub = document.createElement("span");
-      sub.textContent = `${item.artist}${item.genre ? ` · ${item.genre}` : ""}`;
+      sub.textContent = details.join(" · ");
       meta.append(title, sub);
       card.append(meta);
       if (item.previewUrl) {
@@ -1648,20 +1654,23 @@ async function searchPlatforms() {
             title: item.title,
             artist: item.artist,
             genre: item.genre,
+            bpm: item.bpm || null,
+            source: item.source || source,
             trackUrl: item.trackUrl,
           };
+          const bpmText = item.bpm ? ` at ${item.bpm} bpm` : "";
           if ($("ai-prompt"))
-            $("ai-prompt").value = `${item.genre || "balanced"} groove inspired by ${item.artist} - ${item.title}`;
+            $("ai-prompt").value = `${item.genre || "balanced"} groove${bpmText} inspired by ${item.artist} - ${item.title}`;
           if ($("release-genre") && item.genre) $("release-genre").value = item.genre;
           selectDockTab("panel-ai");
-          status(`Loaded "${item.title}" vibe into AI Song Composer.`);
+          status(`Loaded "${item.title}" vibe${bpmText} into AI Song Composer.`);
         },
         `Use ${item.title} vibe in AI Composer`,
       );
       card.append(matchBtn);
       container.append(card);
     });
-    status(`Found ${items.length} Apple Music reference tracks.`);
+    status(`Found ${items.length} reference tracks from ${source}.`);
   } catch (e) {
     status(`Catalog search unavailable: ${e.message}`);
   }
