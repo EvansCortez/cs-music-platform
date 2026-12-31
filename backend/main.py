@@ -158,11 +158,12 @@ def platforms_status():
 @app.get("/v2/platforms/search")
 def platforms_search(
     q: str = Query(..., min_length=1, max_length=120),
-    source: Literal["apple-music", "deezer", "spotify"] = Query(default="apple-music"),
+    source: Literal["apple-music", "deezer", "spotify", "melon", "qq-music", "line-music"] = Query(default="apple-music"),
+    country: str = Query(default="US", min_length=2, max_length=2),
     limit: int = Query(default=6, ge=1, le=15),
 ):
     try:
-        return platforms.search_catalog(q, source=source, limit=limit)
+        return platforms.search_catalog(q, source=source, limit=limit, country=country)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

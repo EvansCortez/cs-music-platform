@@ -1103,10 +1103,14 @@
         durationSec: meta.durationSec,
       },
       distributionTargets: [
-        "Apple Music (via DistroKid / TuneCore / CD Baby)",
-        "Spotify (via DistroKid / TuneCore / CD Baby)",
-        "SoundCloud",
-        "YouTube Music",
+        "Apple Music (Global + KR/JP/CN/IN/LATAM via DistroKid / TuneCore)",
+        "Spotify (Global via DistroKid / TuneCore)",
+        "Melon / Genie / Bugs (South Korea via Kakao / Dreamus / DistroKid)",
+        "QQ Music / NetEase Cloud Music / Kugou (China via TME / TuneCore)",
+        "LINE MUSIC / AWA (Japan via TuneCore Japan / DistroKid)",
+        "JioSaavn / Gaana (India)",
+        "Boomplay (Africa) & Anghami (MENA)",
+        "SoundCloud & YouTube Music",
       ],
       tracks: p.tracks.map((t) => ({ name: t.name, role: t.role, wave: t.wave })),
     };

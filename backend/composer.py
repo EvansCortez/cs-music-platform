@@ -94,6 +94,61 @@ GENRE_PROFILES: Dict[str, Dict[str, Any]] = {
         "padWave": "sine",
         "bassWave": "sawtooth",
     },
+    "kpop": {
+        "keywords": ("k-pop", "kpop", "케이팝", "멜론", "melon", "seoul", "idol", "한국"),
+        "style": "melodic",
+        "bpm": 122,
+        "key": {"tonic": "G", "scale": "minor"},
+        "progressions": [[0, 5, 2, 6], [0, 3, 5, 4]],
+        "fx": {"reverb": 0.26, "delay": 0.24, "cutoff": 6800},
+        "leadWave": "sawtooth",
+        "padWave": "piano",
+        "bassWave": "bass808",
+    },
+    "jpop": {
+        "keywords": ("j-pop", "jpop", "city pop", "citypop", "tokyo", "anime", "シティポップ", "日本", "アニソン"),
+        "style": "melodic",
+        "bpm": 114,
+        "key": {"tonic": "E", "scale": "major"},
+        "progressions": [[3, 4, 2, 5], [1, 4, 0, 5]],
+        "fx": {"reverb": 0.32, "delay": 0.26, "cutoff": 5600},
+        "leadWave": "rhodes",
+        "padWave": "rhodes",
+        "bassWave": "sawtooth",
+    },
+    "cpop": {
+        "keywords": ("c-pop", "cpop", "mandopop", "cantopop", "qq music", "netease", "华语", "国风", "中文", "流行"),
+        "style": "balanced",
+        "bpm": 88,
+        "key": {"tonic": "C", "scale": "major"},
+        "progressions": [[0, 4, 5, 2], [3, 4, 2, 5]],
+        "fx": {"reverb": 0.38, "delay": 0.24, "cutoff": 4200},
+        "leadWave": "piano",
+        "padWave": "piano",
+        "bassWave": "sine",
+    },
+    "reggaeton": {
+        "keywords": ("reggaeton", "latin", "perreo", "dembow", "urbano", "español", "latino", "bad bunny"),
+        "style": "beat",
+        "bpm": 96,
+        "key": {"tonic": "A", "scale": "minor"},
+        "progressions": [[0, 5, 3, 4], [0, 6, 5, 4]],
+        "fx": {"reverb": 0.28, "delay": 0.22, "cutoff": 4400},
+        "leadWave": "guitar",
+        "padWave": "rhodes",
+        "bassWave": "bass808",
+    },
+    "afrobeats": {
+        "keywords": ("afrobeats", "afrobeat", "amapiano", "lagos", "burna", "wizkid", "log drum", "afro"),
+        "style": "beat",
+        "bpm": 112,
+        "key": {"tonic": "D", "scale": "minor"},
+        "progressions": [[0, 5, 3, 4], [0, 3, 4, 0]],
+        "fx": {"reverb": 0.30, "delay": 0.26, "cutoff": 4600},
+        "leadWave": "guitar",
+        "padWave": "rhodes",
+        "bassWave": "bass808",
+    },
 }
 
 
@@ -151,11 +206,11 @@ def parse_prompt(
         energy = 0.58
         mood = "moody"
 
-    # Build a clean title from the first few words of the prompt
-    words = [w for w in re.findall(r"[A-Za-z0-9'-]+", prompt) if w][:5]
+    # Build a clean UTF-8 title (supports Latin, Korean, Chinese, Japanese, etc.)
+    words = [w for w in re.findall(r"[^\s,.;:!?/\\]+", prompt) if w][:5]
     while len(words) > 1 and words[-1].lower() in {"in", "at", "with", "of", "for", "on", "to", "a", "an", "the"}:
         words.pop()
-    title = " ".join(w.capitalize() for w in words)[:48] if words else f"AI {genre.title()} Sketch"
+    title = " ".join(w[0].upper() + w[1:] if w[0].isascii() else w for w in words)[:48] if words else f"AI {genre.title()} Sketch"
 
     return {
         "title": title,
@@ -249,7 +304,31 @@ def _build_drums(genre: str, bars: int, energy: float, rng: Random) -> List[Dict
             add(SNARE, base + 3 * PPQ, 120, 108)
             for eighth in range(8):
                 add(HAT_CLOSED, base + eighth * 240, 120, 70 + (12 if eighth % 2 == 0 else 0))
-        else:  # pop / neosoul
+        elif genre == "reggaeton":
+            # Authentic Dembow groove: kick on 1,2,3,4; snare on offbeat 16ths (3,6,11,14)
+            for beat in range(4):
+                add(KICK, base + beat * PPQ, 120, 114)
+            for step in (3, 6, 11, 14):
+                add(SNARE, base + step * 120, 120, 102)
+            for eighth in range(8):
+                add(HAT_CLOSED, base + eighth * 240, 120, 62)
+        elif genre == "afrobeats":
+            # Afrobeats / Amapiano syncopated groove
+            for step in (0, 6, 8, 14):
+                add(KICK, base + step * 120, 120, 110)
+            for step in (3, 10):
+                add(CLAP, base + step * 120, 120, 96)
+            for step in range(16):
+                if step % 2 == 0 or step in (3, 7, 11, 15):
+                    add(HAT_CLOSED, base + step * 120, 120, 58 + (16 if step % 4 == 0 else 0))
+        elif genre == "kpop":
+            for beat in range(4):
+                add(KICK, base + beat * PPQ, 120, 112)
+            add(CLAP, base + PPQ, 120, 104)
+            add(CLAP, base + 3 * PPQ, 120, 106)
+            for step in range(0, 16, 2):
+                add(HAT_OPEN if step in (6, 14) else HAT_CLOSED, base + step * 120, 120, 82 if step in (6, 14) else 66)
+        else:  # pop / neosoul / jpop / cpop
             for step in (0, 6, 8) if genre == "pop" else (0, 7, 10):
                 add(KICK, base + step * 120, 120, 104)
             add(SNARE, base + PPQ, 120, 94)

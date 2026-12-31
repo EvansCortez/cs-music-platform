@@ -1642,7 +1642,9 @@ async function loadPlatforms() {
       pill.textContent = plat.connected
         ? plat.mode === "built-in"
           ? "Built-in"
-          : "Live"
+          : plat.mode === "regional-hub"
+            ? plat.region || "Regional Live"
+            : "Live"
         : "OAuth Ready";
       row.append(label, pill);
       list.append(row);
@@ -1657,12 +1659,13 @@ async function loadPlatforms() {
 async function searchPlatforms() {
   const q = $("platform-search-input")?.value?.trim?.() || "";
   const source = $("platform-source")?.value || "apple-music";
+  const country = $("platform-country")?.value || "US";
   const container = $("platform-results");
   if (!q || !container) return;
-  status(`Searching ${source} catalog for "${q}"...`);
+  status(`Searching ${source} (${country}) catalog for "${q}"...`);
   try {
     const data = await jsonFetch(
-      `/v2/platforms/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}&limit=6`,
+      `/v2/platforms/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}&country=${encodeURIComponent(country)}&limit=6`,
     );
     container.replaceChildren();
     const items = data.results || [];
@@ -2997,6 +3000,117 @@ $("release-cover-input").onchange = (e) => {
 };
 $("render-release").onclick = renderReleasePreview;
 $("export-release").onclick = exportReleasePack;
+const uiStrings = {
+  en: {
+    play: "Play",
+    stop: "Stop",
+    save: "Save",
+    load: "Load",
+    undo: "Undo",
+    redo: "Redo",
+    tabPiano: "Piano Roll",
+    tabAi: "AI Studio",
+    tabBridge: "Synth, FX & Bridge",
+    tabRelease: "Release & Platforms",
+    composeSong: "Compose Full Song",
+    composeAudio: "Render AI Audio Stem",
+    promptPlaceholder:
+      "Describe a song in any language (K-Pop, City Pop, Mandopop, Reggaeton, Afrobeats, Lo-Fi...)",
+  },
+  ko: {
+    play: "재생",
+    stop: "정지",
+    save: "저장",
+    load: "불러오기",
+    undo: "실행 취소",
+    redo: "다시 실행",
+    tabPiano: "피아노 롤",
+    tabAi: "AI 스튜디오",
+    tabBridge: "신스 · FX · 잼룸",
+    tabRelease: "발매 · 글로벌 플랫폼",
+    composeSong: "AI 전체 곡 생성",
+    composeAudio: "AI 오디오 스템 렌더",
+    promptPlaceholder:
+      "원하는 곡을 입력하세요 (예: 멜론 스타일 122 BPM 케이팝, 몽환적인 로파이 비트...)",
+  },
+  zh: {
+    play: "播放",
+    stop: "停止",
+    save: "保存",
+    load: "加载",
+    undo: "撤销",
+    redo: "重做",
+    tabPiano: "钢琴卷帘",
+    tabAi: "AI 创作室",
+    tabBridge: "合成器 · 效果 · 协作房",
+    tabRelease: "发行 · 全球音乐平台",
+    composeSong: "AI 生成完整歌曲",
+    composeAudio: "渲染 AI 音频分轨",
+    promptPlaceholder:
+      "描述你想创作的歌曲 (例如: QQ音乐风格 88 BPM 华语抒情流行, 电子舞曲...)",
+  },
+  ja: {
+    play: "再生",
+    stop: "停止",
+    save: "保存",
+    load: "読み込み",
+    undo: "元に戻す",
+    redo: "やり直す",
+    tabPiano: "ピアノロール",
+    tabAi: "AI スタジオ",
+    tabBridge: "シンセ · FX · ジャムルーム",
+    tabRelease: "リリース · 音楽プラットフォーム",
+    composeSong: "AI フル曲を生成",
+    composeAudio: "AI オーディオステム生成",
+    promptPlaceholder:
+      "曲のイメージを入力 (例: 114 BPM シティポップ, 夜のローファイビート...)",
+  },
+  es: {
+    play: "Reproducir",
+    stop: "Detener",
+    save: "Guardar",
+    load: "Cargar",
+    undo: "Deshacer",
+    redo: "Rehacer",
+    tabPiano: "Piano Roll",
+    tabAi: "Estudio IA",
+    tabBridge: "Sinte · FX · Sala Jam",
+    tabRelease: "Lanzamiento y Plataformas",
+    composeSong: "Componer Canción IA",
+    composeAudio: "Renderizar Stem IA",
+    promptPlaceholder:
+      "Describe tu canción (ej. reggaeton dembow 96 bpm en La menor, afrobeats...)",
+  },
+};
+function applyLanguage(lang) {
+  const dict = uiStrings[lang] || uiStrings.en;
+  if (document.documentElement) document.documentElement.lang = lang;
+  if ($("play")) $("play").textContent = playing ? dict.stop : dict.play;
+  if ($("save")) $("save").textContent = dict.save;
+  if ($("load")) $("load").textContent = dict.load;
+  if ($("undo")) $("undo").textContent = dict.undo;
+  if ($("redo")) $("redo").textContent = dict.redo;
+  if ($("tab-piano")) $("tab-piano").textContent = dict.tabPiano;
+  if ($("tab-ai")) $("tab-ai").textContent = dict.tabAi;
+  if ($("tab-bridge")) $("tab-bridge").textContent = dict.tabBridge;
+  if ($("tab-release")) $("tab-release").textContent = dict.tabRelease;
+  if ($("compose-song")) $("compose-song").textContent = dict.composeSong;
+  if ($("compose-audio")) $("compose-audio").textContent = dict.composeAudio;
+  if ($("ai-prompt")) $("ai-prompt").placeholder = dict.promptPlaceholder;
+}
+$("ui-lang").onchange = () => {
+  const lang = $("ui-lang").value;
+  applyLanguage(lang);
+  status(`Language switched to ${lang.toUpperCase()}.`);
+};
+$("platform-source").onchange = () => {
+  const src = $("platform-source").value;
+  if ($("platform-country")) {
+    if (src === "melon") $("platform-country").value = "KR";
+    else if (src === "qq-music") $("platform-country").value = "TW";
+    else if (src === "line-music") $("platform-country").value = "JP";
+  }
+};
 $("platform-search-btn").onclick = searchPlatforms;
 $("platform-search-input").onkeydown = (e) => {
   if (e.key === "Enter") {

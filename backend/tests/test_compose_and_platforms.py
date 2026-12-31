@@ -55,17 +55,19 @@ def test_platforms_status_and_search(monkeypatch):
     monkeypatch.setattr(
         platforms,
         "search_apple_music",
-        lambda q, limit=6: {
+        lambda q, limit=6, country="US": {
             "source": "apple-music",
+            "country": country,
             "query": q,
             "results": [
                 {
                     "id": "123",
-                    "source": "Apple Music",
-                    "title": "Blinding Lights",
-                    "artist": "The Weeknd",
+                    "source": f"Apple Music ({country})",
+                    "country": country,
+                    "title": "Blinding Lights" if country == "US" else "Super Shy",
+                    "artist": "The Weeknd" if country == "US" else "NewJeans",
                     "album": "After Hours",
-                    "genre": "R&B/Soul",
+                    "genre": "K-Pop" if country == "KR" else "R&B/Soul",
                     "bpm": None,
                     "artworkUrl": "https://example.com/art.jpg",
                     "previewUrl": "https://example.com/prev.m4a",
@@ -117,3 +119,23 @@ def test_platforms_status_and_search(monkeypatch):
     sp_res = client.get("/v2/platforms/search?q=Daft+Punk&source=spotify")
     assert sp_res.status_code == 400
     assert "SPOTIFY_CLIENT_ID" in sp_res.json()["detail"]
+
+    # Regional hubs (Melon KR, QQ Music CN/TW) route cleanly
+    kr_res = client.get("/v2/platforms/search?q=%EB%89%B4%EC%A7%84%EC%8A%A4&source=melon")
+    assert kr_res.status_code == 200
+    assert kr_res.json()["country"] == "KR"
+    assert kr_res.json()["results"][0]["title"] == "Super Shy"
+
+
+def test_multilingual_international_genres_compose_cleanly():
+    kpop = client.post("/v2/compose", json={"prompt": "멜론 스타일 케이팝 댄스", "bars": 2, "seed": 11}).json()
+    assert kpop["genre"] == "kpop"
+    assert kpop["bpm"] == 122
+
+    cpop = client.post("/v2/compose", json={"prompt": "QQ音乐 华语抒情流行", "bars": 2, "seed": 12}).json()
+    assert cpop["genre"] == "cpop"
+    assert cpop["bpm"] == 88
+
+    reg = client.post("/v2/compose", json={"prompt": "reggaeton dembow latino", "bars": 2, "seed": 13}).json()
+    assert reg["genre"] == "reggaeton"
+    assert reg["bpm"] == 96

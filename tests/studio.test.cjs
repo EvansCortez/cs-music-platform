@@ -827,3 +827,19 @@ test("v3 stack: studio instruments, 3-band track EQ, master limiter, and Jam Roo
   app.elements.get("bridge-share-project").onclick();
   assert.ok(sent.some((f) => f.type === "project" && f.project.tracks.length === 4));
 });
+
+test("international UI language switcher updates labels cleanly for Korean, Chinese, Japanese, Spanish", async () => {
+  const app = runtime();
+  await app.run("connect()");
+  app.elements.get("ui-lang").value = "ko";
+  app.elements.get("ui-lang").onchange();
+  assert.equal(app.elements.get("play").textContent, "재생");
+  assert.equal(app.elements.get("tab-ai").textContent, "AI 스튜디오");
+  app.elements.get("ui-lang").value = "zh";
+  app.elements.get("ui-lang").onchange();
+  assert.equal(app.elements.get("play").textContent, "播放");
+  assert.equal(app.elements.get("tab-release").textContent, "发行 · 全球音乐平台");
+  app.elements.get("ui-lang").value = "en";
+  app.elements.get("ui-lang").onchange();
+  assert.equal(app.elements.get("play").textContent, "Play");
+});

@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#267967" />
     <link rel="manifest" href="manifest.json" />
     <title>CS Music Platform | Session Studio</title>
-    <link rel="stylesheet" href="studio.css?v=10" />
+    <link rel="stylesheet" href="studio.css?v=11" />
   </head>
   <body>
     <header class="app-header">
@@ -15,6 +15,13 @@
       <span id="session-meta" class="session-meta" aria-label="Session metadata"
         >120 BPM · C Major · 4/4 · 16.0s</span
       >
+      <select id="ui-lang" aria-label="Interface language" title="Language">
+        <option value="en">EN</option>
+        <option value="ko">한국어</option>
+        <option value="zh">中文</option>
+        <option value="ja">日本語</option>
+        <option value="es">Español</option>
+      </select>
       <div class="actions">
         <button id="undo" title="Undo">Undo</button
         ><button id="redo" title="Redo">Redo</button>
@@ -608,19 +615,38 @@
             <div class="platforms-card">
               <h3>Music Platform Connections</h3>
               <div id="platform-list" class="platform-list"></div>
-              <h3>Reference Track Search (Apple Music / Deezer / Spotify)</h3>
+              <h3>Global Reference Search (Apple Music · Deezer · Melon · QQ Music · LINE · Spotify)</h3>
               <div class="platform-search">
                 <select id="platform-source" aria-label="Catalog source">
                   <option value="apple-music">Apple Music</option>
                   <option value="deezer">Deezer (+ BPM)</option>
+                  <option value="melon">Melon / KR (멜론)</option>
+                  <option value="qq-music">QQ Music / CN (QQ音乐)</option>
+                  <option value="line-music">LINE MUSIC / JP</option>
                   <option value="spotify">Spotify (OAuth)</option>
+                </select>
+                <select id="platform-country" aria-label="Region storefront">
+                  <option value="US">Global (US)</option>
+                  <option value="KR">South Korea (KR)</option>
+                  <option value="JP">Japan (JP)</option>
+                  <option value="CN">China (CN)</option>
+                  <option value="TW">Taiwan (TW)</option>
+                  <option value="HK">Hong Kong (HK)</option>
+                  <option value="IN">India (IN)</option>
+                  <option value="MX">Mexico / LATAM (MX)</option>
+                  <option value="BR">Brazil (BR)</option>
+                  <option value="GB">UK (GB)</option>
+                  <option value="FR">France (FR)</option>
+                  <option value="DE">Germany (DE)</option>
+                  <option value="NG">Nigeria / Africa (NG)</option>
+                  <option value="AE">UAE / MENA (AE)</option>
                 </select>
                 <input
                   id="platform-search-input"
                   type="text"
                   maxlength="120"
-                  aria-label="Search music catalog"
-                  placeholder="Search song or artist (e.g. Daft Punk, Frank Ocean, SZA)..."
+                  aria-label="Search international music catalog"
+                  placeholder="Search any language (e.g. 뉴진스, 周杰伦, YOASOBI, Bad Bunny, Burna Boy)..."
                 />
                 <button id="platform-search-btn" type="button">Search</button>
               </div>
@@ -638,7 +664,7 @@
         </div>
       </footer>
     </main>
-    <script src="project.js?v=10"></script>
-    <script src="studio.js?v=10"></script>
+    <script src="project.js?v=11"></script>
+    <script src="studio.js?v=11"></script>
   </body>
 </html>
